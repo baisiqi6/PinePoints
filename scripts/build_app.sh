@@ -24,6 +24,26 @@ for sprite in Assets/Sprites/*.png; do
     [ -f "$sprite" ] || continue
     install -m 644 "$sprite" "$bundle/Contents/Resources/Sprites/"
 done
+theme_file() {
+    [ -f "$1" ] || return 1
+    resolved=$(realpath "$1") || return 1
+    case "$resolved" in
+        "$2"/*) printf '%s\n' "$resolved" ;;
+        *) return 1 ;;
+    esac
+}
+for theme in Themes/*; do
+    [ -d "$theme" ] && [ ! -L "$theme" ] || continue
+    theme_root=$(realpath "$theme")
+    manifest=$(theme_file "$theme/pack.json" "$theme_root") || continue
+    theme_resources="$bundle/Contents/Resources/Themes/${theme##*/}"
+    mkdir -p "$theme_resources"
+    install -m 644 "$manifest" "$theme_resources/pack.json"
+    for sprite in "$theme/"*.png; do
+        source=$(theme_file "$sprite" "$theme_root") || continue
+        install -m 644 "$source" "$theme_resources/${sprite##*/}"
+    done
+done
 
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,9 +61,9 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.4.1</string>
+    <string>0.5.0</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

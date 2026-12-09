@@ -1,0 +1,23 @@
+{
+  "id": "ink-snowman",
+  "name": "钢笔手绘小雪人",
+  "author": "@lipingmiao028-lgtm",
+  "summary": "手绘红围巾小雪人 · 帽顶绒球热点",
+  "version": "1.0.0",
+  "license": "MIT",
+  "style": "glass",
+  "pointer": {
+    "day": "snowman_ink.png",
+    "height": 35.8974,
+    "hotspotX": 0.505435,
+    "accentCenter": {
+      "x": 0.0,
+      "y": -0.066964
+    },
+    "globeCenter": {
+      "x": 0.0,
+      "y": -0.5
+    },
+    "miniCompanionUsesDefaultTree": true
+  }
+}

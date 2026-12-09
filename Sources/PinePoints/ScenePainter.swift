@@ -57,6 +57,7 @@ struct ScenePainter {
     let backingScale: CGFloat
     var draws = SceneDraws()
     private var tiles: [AtlasTile?] = []
+    private var customPointer: CustomPointerSpec?
     private var origin: Vector { Vector(x: frame.minX, y: frame.minY) }
     private let gold = SIMD3<Float>(1, 0.77, 0.40)
     private let ice = SIMD3<Float>(0.89, 0.96, 1)
@@ -68,6 +69,7 @@ struct ScenePainter {
 
     mutating func prepare(_ scene: Scene, tiles: [AtlasTile?], snow: SnowBank?, ground: GroundLine) {
         self.tiles = tiles
+        customPointer = scene.customPointer
         draws.reset()
         let lit = scene.isNight || spotlightLights(scene)
         if let locate = scene.locate {
@@ -124,10 +126,19 @@ struct ScenePainter {
                angle: angle + 4.4 * p.age * p.spin, alpha: alpha * p.style.star)
     }
 
-    private mutating func draw(_ pose: TreePose, lit: Bool, time: Double) {
+    private mutating func draw(_ pose: TreePose, lit: Bool, time: Double, isCompanion: Bool = false) {
         var tree = pose
         if tree.starReady {
             tree.angle += 0.015 * sin(tree.chargeAge * 2 * .pi * 12)
+        }
+        let customID: AtlasSprite = lit ? .customNightTree : .customDayTree
+        if let pack = customPointer, (!isCompanion || !pack.miniCompanionUsesDefaultTree),
+           tiles[customID.rawValue] != nil {
+            sprite(customID, at: tree.position, scale: tree.scale, squeeze: tree.squash,
+                   angle: tree.angle, alpha: tree.opacity)
+            if !pack.jewels.isEmpty { drawCustomJewels(tree, pack: pack, lit: lit, time: time) }
+            drawAccent(tree, at: tree.point(pack.accentCenter), lit: lit)
+            return
         }
         let id: AtlasSprite = lit ? .nightTree : .dayTree
         sprite(id, at: tree.position, scale: tree.scale, squeeze: tree.squash,
@@ -146,12 +157,38 @@ struct ScenePainter {
                 }
             }
         }
-        let star = tree.point(starOffset(lit: lit))
-        glow(at: star, width: 18 * tree.scale,
+        drawAccent(tree, at: tree.point(starOffset(lit: lit)), lit: lit)
+    }
+
+    private mutating func drawAccent(_ tree: TreePose, at center: Vector, lit: Bool) {
+        glow(at: center, width: 18 * tree.scale,
              height: 17 * tree.scale * tree.squash, angle: tree.angle,
              color: gold, alpha: tree.opacity * ((lit ? 0.22 : 0) + 0.24 * tree.hover),
              falloff: 2.0, layer: .additive)
-        if tree.charge > 0 { drawChargeStar(tree, center: star) }
+        if tree.charge > 0 { drawChargeStar(tree, center: center) }
+    }
+
+    private mutating func drawCustomJewels(_ tree: TreePose, pack: CustomPointerSpec, lit: Bool, time: Double) {
+        let count = pack.jewels.count
+        let progress = tree.charge * Double(count)
+        let litCount = min(count, Int(progress) + 1)
+        let scale = tree.scale * pack.height / TreeArtRenderer.treeHeight
+        for (index, jewel) in pack.jewels.enumerated() {
+            let width: Double
+            let alpha: Double
+            if tree.charge > 0 {
+                let isCharged = index < litCount
+                let pulse = index == litCount - 1 ? 0.18 * sin(.pi * (progress - Double(index))) : 0
+                width = (isCharged ? 9 * (1 + pulse) : 5) * scale
+                alpha = isCharged ? 0.73 + pulse : 0.05
+            } else {
+                let intensity = lit ? 0.7 + 0.3 * sin(1.3 * time + Double(index) * 2.399963) : 0.22
+                width = 6 * scale
+                alpha = 0.34 * intensity
+            }
+            glow(at: tree.point(jewel.position), width: width, height: width * tree.squash,
+                 angle: tree.angle, color: jewel.color, alpha: alpha * tree.opacity, falloff: 1.65, layer: .additive)
+        }
     }
 
     private mutating func drawChargeJewels(_ tree: TreePose, jewels: [(Vector, SIMD3<Float>)], order: [Int]) {
@@ -299,7 +336,8 @@ struct ScenePainter {
                                 y: min(-5 * s, relative.y) + (3 * tap - retreat * 4) * s)
             let point = cursor + offset * max(1, (18 + 8.5 * retreat) * s / offset.length)
             draw(TreePose(position: point, angle: text.lean * 0.22, squash: 1, scale: 0.36 * s,
-                          opacity: opacity * (1 - retreat * 0.68), hover: 0), lit: night, time: lightTime)
+                          opacity: opacity * (1 - retreat * 0.68), hover: 0),
+                 lit: night, time: lightTime, isCompanion: true)
 
         case .none:
             break
@@ -403,9 +441,10 @@ struct ScenePainter {
         switch locate.style {
         case .snowGlobe:
             let treeScale = tree?.scale ?? locate.scale
-            let height = TreeArtRenderer.treeHeight
+            let height = customPointer?.height ?? TreeArtRenderer.treeHeight
             let radius = 10 + height * treeScale * 0.64
-            let center = tree?.point(Vector(x: 0.24 * height, y: -0.50 * height)) ?? locate.center
+            let offset = customPointer?.globeCenter ?? Vector(x: 0.24 * height, y: -0.50 * height)
+            let center = tree?.point(offset) ?? locate.center
             let diameter = 2 * (radius + 2)
             let glassData = SIMD4(Float(radius), Float(1 / backingScale), 0, 0)
             shape(.globeBack, at: center, width: diameter, height: diameter, color: ice,
@@ -433,7 +472,7 @@ struct ScenePainter {
                       angle: n * 2.399963 + locate.age * spin, alpha: intensity * (0.56 + Double(index % 4) * 0.10))
             }
         case .polarisBeacon:
-            let center = tree?.point(starOffset(lit: lit)) ?? locate.center
+            let center = tree?.point(customPointer?.accentCenter ?? starOffset(lit: lit)) ?? locate.center
             let star = Vector(x: center.x, y: max(frame.minY, center.y))
             let ends = [Vector(x: frame.minX, y: star.y), Vector(x: frame.maxX, y: star.y),
                         Vector(x: star.x, y: frame.minY), Vector(x: star.x, y: frame.maxY)]

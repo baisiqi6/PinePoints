@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import ImageIO
+import OSLog
 import PineCore
 
 enum SpriteArt: Equatable {
@@ -22,6 +23,7 @@ struct Sprite {
 
 @MainActor
 final class TreeArtRenderer {
+    private static let log = Logger(subsystem: "app.pinepoints.macos", category: "sprites")
     static let treeHeight = 42.0
     static let glassStarCenter = Vector(x: 0.0371, y: -0.0992) * treeHeight
     static let pixelStarCenter = Vector(x: 0.0, y: -0.0938) * treeHeight
@@ -31,6 +33,8 @@ final class TreeArtRenderer {
     struct Atlas {
         let day: Sprite
         let night: Sprite
+        let customDay: Sprite?
+        let customNight: Sprite?
         let beams: [Sprite?]
         let fallbackStar: Sprite?
         let flakes: [Sprite]
@@ -41,6 +45,10 @@ final class TreeArtRenderer {
 
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private var sparkleColor = CGColor(red: 1, green: 0.78, blue: 0.50, alpha: 1)
+    private(set) var activePack: InstalledSpritePack?
+    private var customDay: Sprite?
+    private var customNight: Sprite?
+    private var customBeams: [Sprite?] = []
 
     private lazy var dayTree = loadSprite("tree_day", height: Self.treeHeight, tipFraction: 16.0 / 179.0, art: .glass)
     private lazy var nightTree = loadSprite("tree_night", height: Self.treeHeight, tipFraction: 16.0 / 179.0, art: .glass)
@@ -61,6 +69,61 @@ final class TreeArtRenderer {
 
     init() {
         refreshAccent()
+    }
+
+    func setActivePack(_ pack: InstalledSpritePack?) -> Bool {
+        guard activePack != pack else { return false }
+        activePack = pack
+        customDay = nil
+        customNight = nil
+        customBeams.removeAll()
+        guard let manifest = pack?.manifest, let directory = pack?.directory else { return true }
+
+        do {
+            let pointer = manifest.pointer
+            let day = try loadCustomSprite(pointer.day, in: directory, style: manifest.style,
+                                           height: pointer.height, hotspotX: pointer.hotspotX)
+            let night = try pointer.night.map {
+                try loadCustomSprite($0, in: directory, style: manifest.style,
+                                     height: pointer.height, hotspotX: pointer.hotspotX)
+            } ?? day
+            let beams = manifest.beams
+            let beamFiles = [beams?.candle, beams?.star, beams?.snow, beams?.pine]
+            let overrides = try zip(beamFiles, [25.0, 26, 24, 24]).map { filename, height in
+                try filename.map { try loadCustomSprite($0, in: directory, style: manifest.style, height: height) }
+            }
+            customDay = day
+            customNight = night
+            customBeams = overrides
+        } catch {
+            activePack = nil
+            Self.log.warning("Could not load sprite pack \(manifest.id, privacy: .public): \(String(describing: error), privacy: .public)")
+        }
+        return true
+    }
+
+    private func loadCustomSprite(_ filename: String, in directory: URL, style: VisualStyle,
+                                  height: Double, hotspotX: Double? = nil) throws -> Sprite {
+        let image = try SpritePackStore.readPNG(filename, in: directory).image
+        let maximum = style == .pixel ? 128 : 256
+        let scale = min(1, Double(maximum) / Double(max(image.width, image.height)))
+        let pixelWidth = max(1, Int((Double(image.width) * scale).rounded()))
+        let pixelHeight = max(1, Int((Double(image.height) * scale).rounded()))
+        guard let context = rgbaContext(width: pixelWidth, height: pixelHeight) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        context.interpolationQuality = style == .pixel ? .none : .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        guard let decoded = context.makeImage() else { throw CocoaError(.fileReadUnknown) }
+        let width = height * Double(image.width) / Double(image.height)
+        let bounds = CGRect(x: -width * (hotspotX ?? 0.5), y: hotspotX == nil ? -height / 2 : -height,
+                            width: width, height: height)
+        return Sprite(image: decoded, bounds: bounds, art: style == .pixel ? .pixel : .glass)
+    }
+
+    private func beamSprites(fallingBackTo builtIn: [Sprite?]) -> [Sprite?] {
+        guard !customBeams.isEmpty else { return builtIn }
+        return zip(customBeams, builtIn).map { custom, fallback in custom ?? fallback }
     }
 
     @discardableResult
@@ -106,7 +169,8 @@ final class TreeArtRenderer {
             : nil
         return Atlas(day: dayTree ?? makeTree(density: density, night: false),
                      night: nightTree ?? makeTree(density: density, night: true),
-                     beams: beams, fallbackStar: fallbackStar,
+                     customDay: customDay, customNight: customNight,
+                     beams: beamSprites(fallingBackTo: beams), fallbackStar: fallbackStar,
                      flakes: flakes, sparkle: sparkle, comet: comet, mist: mist)
     }
 
@@ -179,7 +243,8 @@ final class TreeArtRenderer {
         }
         return Atlas(day: pixelDayTree ?? makePixelTree(night: false),
                      night: pixelNightTree ?? makePixelTree(night: true),
-                     beams: pixelBeams, fallbackStar: fallbackStar,
+                     customDay: customDay, customNight: customNight,
+                     beams: beamSprites(fallingBackTo: pixelBeams), fallbackStar: fallbackStar,
                      flakes: flakes, sparkle: sparkle, comet: comet, mist: mist)
     }
 
@@ -235,12 +300,15 @@ final class TreeArtRenderer {
         return Sprite(image: c.makeImage()!, bounds: bounds)
     }
 
-    private func loadSprite(_ name: String, height: Double, tipFraction: Double? = nil, art: SpriteArt) -> Sprite? {
+    static func builtInSpriteURLs(_ name: String) -> [URL] {
         let relativePath = "Sprites/\(name).png"
         let project = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        let candidates = [Bundle.main.resourceURL?.appendingPathComponent(relativePath),
-                          project.appendingPathComponent("Assets/" + relativePath)]
-        for url in candidates.compactMap({ $0 }) {
+        return [Bundle.main.resourceURL?.appendingPathComponent(relativePath),
+                project.appendingPathComponent("Assets/" + relativePath)].compactMap { $0 }
+    }
+
+    private func loadSprite(_ name: String, height: Double, tipFraction: Double? = nil, art: SpriteArt) -> Sprite? {
+        for url in Self.builtInSpriteURLs(name) {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
             let width = height * Double(image.width) / Double(image.height)

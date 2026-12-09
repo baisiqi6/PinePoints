@@ -1,6 +1,6 @@
 # PinePoints
 
-PinePoints v0.4.1 是一个原生 Swift macOS 菜单栏应用。圣诞树悬挂在鼠标点击位置，树顶星尖就是点击热点。移动会带出雪花和星屑，急停会从枝头抖落雪花，点击会推开附近的粒子，向上滚动会暂时托起飘雪。
+PinePoints v0.5.0 是一个原生 Swift macOS 菜单栏应用。默认圣诞树悬挂在鼠标点击位置，树顶星尖就是点击热点。移动会带出雪花和星屑，急停会从枝头抖落雪花，点击会推开附近的粒子，向上滚动会暂时托起飘雪。
 
 ## 构建与启动
 
@@ -11,7 +11,7 @@ swift test && ./scripts/build_app.sh
 open dist/PinePoints.app
 ```
 
-打包脚本执行 Release 构建，将图标和 `Assets/Sprites/` 中的玻璃与像素 PNG 装入应用包，再签名并校验 `dist/PinePoints.app`。开发运行时可从项目目录加载精灵，缺图时使用程序化绘制。应用入口是菜单栏的带星小树，控制面板顶部显示应用图标。
+打包脚本执行 Release 构建，将图标、`Assets/Sprites/` 中的玻璃与像素 PNG 和 `Themes/` 中的社区精灵装入应用包，再签名并校验 `dist/PinePoints.app`。开发运行时可从项目目录加载精灵，内置精灵缺图时使用程序化绘制。应用入口是菜单栏的带星小树，控制面板顶部显示应用图标。
 
 ## 菜单栏与行为
 
@@ -24,10 +24,16 @@ open dist/PinePoints.app
 
 使用面板底部的「退出并恢复指针」、菜单栏图标的右键菜单或面板内的 `⌘Q` 退出。程序无需辅助功能、输入监控或录屏权限。后台隐藏指针依赖 SkyLight，在该接口不可用或隐藏失败时保留系统指针。Metal 初始化失败时停用覆盖层并保留系统指针。
 
+## 精灵社区与本地换肤
+
+按 `⌃⌥P` 打开面板，在「精灵角色」中即时切换内置圣诞树和社区精灵。选择自定义精灵会应用它推荐的画面风格，随后仍可手动切换。感谢 @lipingmiao028-lgtm 投稿社区精灵 #01「钢笔手绘小雪人」。
+
+点击文件夹图标打开 `~/Library/Application Support/PinePoints/Themes/`，将包含 `pack.json` 和 PNG 的精灵文件夹拖进去，再点击刷新。修改清单或图片后也可以直接刷新。同 ID 的有效本地精灵优先于随应用打包的精灵。制作和投稿方法见 [精灵社区指南](Themes/README.md)。
+
 ## 代码结构
 
-- `Sources/PineCore` 处理光标状态、晃动识别、指针运动、粒子与积雪，仅导入 `Foundation`。
-- `Sources/PinePoints` 管理分屏 `CAMetalLayer` 窗口。各屏共享 Metal 设备、命令队列和 1024 × 1024 纹理图集。两种风格的 PNG 均以原始像素尺寸入图集，像素风精灵使用最近邻采样。夜间八颗珠宝彩灯独立呼吸，指针静止约 2 秒后定格。粒子与过渡结束后停止取帧。
+- `Sources/PineCore` 处理光标状态、晃动识别、指针运动、粒子、积雪和精灵清单校验，仅导入 `Foundation`。
+- `Sources/PinePoints` 管理分屏 `CAMetalLayer` 窗口。各屏共享 Metal 设备、命令队列和 1024 × 1024 纹理图集。图集保留内置精灵，并只载入当前启用的自定义精灵。自定义图片按比例缩至像素风最长边 128 px、玻璃风最长边 256 px，像素风缩图使用最近邻采样。粒子与过渡结束后停止取帧。
 - `Tests/PineCoreTests` 使用 Swift Testing 验证核心行为。
 
 ## License

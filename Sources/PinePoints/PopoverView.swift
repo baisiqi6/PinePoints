@@ -14,6 +14,9 @@ struct PopoverView: View {
     let onPinChange: (Bool) -> Void
     let onTextHover: (Bool) -> Void
     let onPreview: () -> Void
+    let onSelectPack: (String) -> Void
+    let onReloadPacks: () -> Void
+    let onOpenPacksFolder: () -> Void
     let onQuit: () -> Void
 
     private let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
@@ -24,6 +27,7 @@ struct PopoverView: View {
             Divider()
             quickSettings
             Divider()
+            spritePacks
             styleSection("文字输入态", options: Self.textCards, selected: $preferences.textInputStyle,
                          alternative: .none, alternativeTitle: "仅原生")
             styleSection("晃动定位", options: Self.shakeCards, selected: $preferences.shakeLocateStyle,
@@ -105,6 +109,87 @@ struct PopoverView: View {
             .labelsHidden()
             .pickerStyle(.segmented)
             .controlSize(.small)
+        }
+    }
+
+    private var spritePacks: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Text("精灵角色").font(.system(size: 12, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                packAction("打开本地精灵目录", icon: "folder", action: onOpenPacksFolder)
+                packAction("刷新本地精灵列表", icon: "arrow.clockwise", action: onReloadPacks)
+            }
+            if preferences.availablePacks.count > 4 {
+                ScrollView { packGrid }
+                    .frame(height: 132)
+            } else {
+                packGrid
+            }
+        }
+    }
+
+    private func packAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .help(title)
+    }
+
+    private var packGrid: some View {
+        LazyVGrid(columns: columns, spacing: 5) {
+            ForEach(preferences.availablePacks) { pack in
+                let active = pack.id == preferences.selectedPackID
+                let isPixelThumb = (pack.manifest?.style ?? preferences.visualStyle) == .pixel
+                Button {
+                    onSelectPack(pack.id)
+                } label: {
+                    HStack(spacing: 7) {
+                        if let image = pack.previewImage {
+                            Image(nsImage: image)
+                                .resizable()
+                                .interpolation(isPixelThumb ? .none : .high)
+                                .scaledToFit()
+                                .frame(width: 22, height: 22)
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pack.name).font(.system(size: 11, weight: .semibold))
+                            Text(pack.author).font(.system(size: 9)).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if active {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(height: 40)
+                    .background(active ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.045),
+                                in: RoundedRectangle(cornerRadius: 7))
+                    .overlay {
+                        if active {
+                            RoundedRectangle(cornerRadius: 7)
+                                .strokeBorder(Color.accentColor.opacity(0.34), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help(pack.summary.isEmpty ? pack.name : pack.summary)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
         }
     }
 
@@ -201,7 +286,7 @@ struct PopoverView: View {
 
     private var footer: some View {
         HStack {
-            Text("v0.4.1 · ⌃⌥P 唤出").monospacedDigit().foregroundStyle(.secondary)
+            Text("v0.5.0 · ⌃⌥P 唤出").monospacedDigit().foregroundStyle(.secondary)
             Spacer()
             Button("退出并恢复指针 (⌘Q)", action: onQuit)
                 .buttonStyle(.plain)

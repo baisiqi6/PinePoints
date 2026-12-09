@@ -55,6 +55,8 @@ final class Preferences: ObservableObject {
     @Published var size: PointerSize { didSet { defaults.set(size.rawValue, forKey: "pointerSize") } }
     @Published var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: "appearanceMode") } }
     @Published var visualStyle: VisualStyle { didSet { defaults.set(visualStyle.rawValue, forKey: "visualStyle") } }
+    @Published var selectedPackID: String { didSet { defaults.set(selectedPackID, forKey: "selectedSpritePack") } }
+    @Published var availablePacks: [InstalledSpritePack] = []
 
     @Published var textInputStyle: TextInputStyle {
         didSet { defaults.set(textInputStyle.rawValue, forKey: "textInputStyle") }
@@ -74,6 +76,7 @@ final class Preferences: ObservableObject {
             "pointerSize": PointerSize.standard.rawValue,
             "appearanceMode": AppearanceMode.system.rawValue,
             "visualStyle": VisualStyle.glass.rawValue,
+            "selectedSpritePack": SpritePackManifest.builtInTreeID,
             "textInputStyle": TextInputStyle.candle.rawValue,
             "shakeLocateStyle": ShakeLocateStyle.snowGlobe.rawValue,
         ])
@@ -84,6 +87,7 @@ final class Preferences: ObservableObject {
         size = PointerSize(rawValue: defaults.integer(forKey: "pointerSize")) ?? .standard
         appearance = AppearanceMode(rawValue: defaults.integer(forKey: "appearanceMode")) ?? .system
         visualStyle = VisualStyle(rawValue: defaults.string(forKey: "visualStyle") ?? "") ?? .glass
+        selectedPackID = defaults.string(forKey: "selectedSpritePack") ?? SpritePackManifest.builtInTreeID
         textInputStyle = TextInputStyle(rawValue: defaults.string(forKey: "textInputStyle") ?? "") ?? .candle
         shakeLocateStyle = ShakeLocateStyle(rawValue: defaults.string(forKey: "shakeLocateStyle") ?? "") ?? .snowGlobe
     }

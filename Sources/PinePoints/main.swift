@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
     private let pinState = PanelPinState()
+    private let fallbackTitleInset: CGFloat = 20
     private var fallbackPanel: NSPanel?
     private var fallbackController: NSHostingController<PopoverView>?
     private let quitMenu = NSMenu()
@@ -104,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         statusItem = status
         status.button?.image = icon
         status.button?.toolTip = "PinePoints"
-        status.button?.setAccessibilityLabel("PinePoints 圣诞树指针")
+        status.button?.setAccessibilityLabel("PinePoints 指针")
         status.button?.target = self
         status.button?.action = #selector(statusPressed(_:))
         status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -135,10 +136,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
             scene?.demoTextTracking(inside)
         }, onPreview: { [weak scene] in
             scene?.triggerPreview()
+        }, onSelectPack: { [weak scene] id in
+            scene?.selectSpritePack(id)
+        }, onReloadPacks: { [weak self, weak scene] in
+            scene?.reloadSpritePacks()
+            DispatchQueue.main.async { [weak self] in self?.resizeControlPanels() }
+        }, onOpenPacksFolder: { [weak scene] in
+            scene?.openLocalSpritePacksFolder()
         }, onQuit: {
             NSApp.terminate(nil)
         })
         return NSHostingController(rootView: content)
+    }
+
+    private func resizeControlPanels() {
+        if let view = popover.contentViewController?.view {
+            view.layoutSubtreeIfNeeded()
+            popover.contentSize = NSSize(width: 336, height: view.fittingSize.height)
+        }
+        if let panel = fallbackPanel, let view = fallbackController?.view {
+            view.layoutSubtreeIfNeeded()
+            let oldFrame = panel.frame
+            panel.setContentSize(NSSize(width: 336, height: view.fittingSize.height + fallbackTitleInset))
+            var y = oldFrame.maxY - panel.frame.height
+            if let visible = panel.screen?.visibleFrame {
+                y = max(visible.minY, min(y, visible.maxY - panel.frame.height))
+            }
+            panel.setFrameOrigin(NSPoint(x: oldFrame.minX, y: y))
+        }
     }
 
     private func installPopover(scene: SceneController) {
@@ -192,8 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
             let controller = makeHostingController(scene: scene)
             fallbackController = controller
             let contentSize = NSSize(width: 336, height: controller.view.fittingSize.height)
-            let topInset: CGFloat = 20
-            let panelSize = NSSize(width: contentSize.width, height: contentSize.height + topInset)
+            let panelSize = NSSize(width: contentSize.width, height: contentSize.height + fallbackTitleInset)
             let created = NSPanel(
                 contentRect: NSRect(origin: .zero, size: panelSize),
                 styleMask: [.titled, .closable, .fullSizeContentView],
@@ -229,7 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens.first
         if let visible = screen?.visibleFrame {
             let origin = NSPoint(x: visible.maxX - panel.frame.width - 16,
-                                 y: visible.maxY - panel.frame.height - 12)
+                                 y: max(visible.minY, visible.maxY - panel.frame.height - 12))
             panel.setFrameOrigin(origin)
         }
         NSApp.activate()

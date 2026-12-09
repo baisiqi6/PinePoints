@@ -6,6 +6,7 @@ import PineCore
 
 enum AtlasSprite: Int {
     case dayTree, nightTree
+    case customDayTree, customNightTree
     case candle, star, snow, pine, fallbackStar
     case sparkle, comet, mist, firstFlake
 }
@@ -24,7 +25,7 @@ private struct MetalAtlas {
     @MainActor
     init?(device: MTLDevice, art: TreeArtRenderer) {
         let variants = [art.atlas(scale: 2), art.atlas(scale: 3), art.pixelAtlas()].map { source -> [Sprite?] in
-            [source.day, source.night] + source.beams + [source.fallbackStar,
+            [source.day, source.night, source.customDay, source.customNight] + source.beams + [source.fallbackStar,
                     source.sparkle, source.comet, source.mist] + source.flakes.map(Optional.some)
         }
         let size = 1024
@@ -36,61 +37,52 @@ private struct MetalAtlas {
         descriptor.usage = .shaderRead
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
 
-        // Share native-resolution PNGs between backing scales, with transparent gutters.
+        // Pack the tallest sprites together so the large custom PNGs leave room for the effects.
+        let sprites = variants.flatMap { $0 }.compactMap { $0 }.sorted {
+            ($0.image.height, $0.image.width) > ($1.image.height, $1.image.width)
+        }
         var pixels = [UInt8](repeating: 0, count: size * size * 4)
-        var packed: [ObjectIdentifier: AtlasTile] = [:]
-        var allTiles: [[AtlasTile?]] = []
+        var packed: [ObjectIdentifier: SIMD4<Float>] = [:]
         var x = gutter
         var y = gutter
         var rowHeight = 0
-        for sprites in variants {
-            var tiles: [AtlasTile?] = []
-            for sprite in sprites {
-                guard let sprite else {
-                    tiles.append(nil)
-                    continue
-                }
-                let image = sprite.image
-                let id = ObjectIdentifier(image)
-                if let tile = packed[id] {
-                    tiles.append(tile)
-                    continue
-                }
-                if x + image.width + gutter > size {
-                    x = gutter
-                    y += rowHeight + gutter
-                    rowHeight = 0
-                }
-                guard x + image.width + gutter <= size, y + image.height + gutter <= size,
-                      let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
-                      image.bitsPerPixel == 32, CFDataGetLength(data) >= image.bytesPerRow * image.height
-                else { return nil }
-                pixels.withUnsafeMutableBufferPointer { destination in
-                    for row in 0..<image.height {
-                        let offset = ((y + row) * size + x) * 4
-                        destination.baseAddress!.advanced(by: offset)
-                            .update(from: bytes.advanced(by: row * image.bytesPerRow), count: image.width * 4)
-                    }
-                }
-                let tile = AtlasTile(
-                    bounds: sprite.bounds,
-                    uv: SIMD4(Float(x) / Float(size), Float(y + image.height) / Float(size),
-                              Float(image.width) / Float(size), -Float(image.height) / Float(size)),
-                    art: sprite.art
-                )
-                packed[id] = tile
-                tiles.append(tile)
-                x += image.width + gutter
-                rowHeight = max(rowHeight, image.height)
+        for sprite in sprites {
+            let image = sprite.image
+            let id = ObjectIdentifier(image)
+            // Backing-scale variants and an omitted custom night sprite share their image data.
+            if packed[id] != nil { continue }
+            if x + image.width + gutter > size {
+                x = gutter
+                y += rowHeight + gutter
+                rowHeight = 0
             }
-            allTiles.append(tiles)
+            guard x + image.width + gutter <= size, y + image.height + gutter <= size,
+                  let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
+                  image.bitsPerPixel == 32, CFDataGetLength(data) >= image.bytesPerRow * image.height
+            else { return nil }
+            pixels.withUnsafeMutableBufferPointer { destination in
+                for row in 0..<image.height {
+                    let offset = ((y + row) * size + x) * 4
+                    destination.baseAddress!.advanced(by: offset)
+                        .update(from: bytes.advanced(by: row * image.bytesPerRow), count: image.width * 4)
+                }
+            }
+            packed[id] = SIMD4(Float(x) / Float(size), Float(y + image.height) / Float(size),
+                              Float(image.width) / Float(size), -Float(image.height) / Float(size))
+            x += image.width + gutter
+            rowHeight = max(rowHeight, image.height)
         }
         pixels.withUnsafeBytes { source in
             texture.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0,
                             withBytes: source.baseAddress!, bytesPerRow: size * 4)
         }
         self.texture = texture
-        tiles = allTiles
+        tiles = variants.map { variant in
+            variant.map { sprite in
+                guard let sprite, let uv = packed[ObjectIdentifier(sprite.image)] else { return nil }
+                return AtlasTile(bounds: sprite.bounds, uv: uv, art: sprite.art)
+            }
+        }
     }
 }
 
@@ -146,7 +138,10 @@ final class MetalRenderer {
     }
 
     func refreshAtlas(art: TreeArtRenderer) {
-        guard let updated = MetalAtlas(device: device, art: art) else { return }
+        guard let updated = MetalAtlas(device: device, art: art) else {
+            Self.log.warning("Could not refresh the sprite atlas")
+            return
+        }
         atlas = updated
         atlasVersion += 1
     }

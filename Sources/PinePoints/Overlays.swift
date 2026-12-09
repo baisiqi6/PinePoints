@@ -32,9 +32,35 @@ struct TextPose: Equatable {
     var opacity = 1.0
 }
 
+struct CustomPointerSpec: Equatable {
+    struct Jewel: Equatable {
+        let position: Vector
+        let color: SIMD3<Float>
+    }
+
+    let height: Double
+    let accentCenter: Vector
+    let globeCenter: Vector
+    let jewels: [Jewel]
+    let miniCompanionUsesDefaultTree: Bool
+
+    init(pointer: PackPointer) {
+        height = pointer.height
+        let globe = pointer.globeCenter ?? NormalizedPoint(x: 0, y: -0.5)
+        accentCenter = Vector(x: pointer.accentCenter.x, y: pointer.accentCenter.y) * pointer.height
+        globeCenter = Vector(x: globe.x, y: globe.y) * pointer.height
+        jewels = (pointer.jewels ?? []).sorted { $0.y < $1.y }.map { jewel in
+            Jewel(position: Vector(x: jewel.x, y: jewel.y) * pointer.height,
+                  color: SIMD3(Float(jewel.color[0]), Float(jewel.color[1]), Float(jewel.color[2])))
+        }
+        miniCompanionUsesDefaultTree = pointer.miniCompanionUsesDefaultTree ?? false
+    }
+}
+
 struct Scene {
     var tree: TreePose?
     var text: TextPose?
+    var customPointer: CustomPointerSpec? = nil
     var beamExclusion: CGRect?
     var locate: ShakeLocate.Snapshot?
     var particles: [Particle] = []

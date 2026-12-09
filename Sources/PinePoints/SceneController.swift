@@ -42,7 +42,9 @@ final class SceneController {
     let art = TreeArtRenderer()
     var popoverFrame: () -> CGRect? = { nil }
 
-    private lazy var renderer = MetalRenderer(art: art)
+    private var renderer: MetalRenderer?
+    private let packStore = SpritePackStore()
+    private var builtInPreviewStyle: VisualStyle?
     private let visibility = CursorVisibilityController()
     private let classifier = SystemCursorClassifier()
     private let accessDefaults = UserDefaults(suiteName: "com.apple.universalaccess")
@@ -100,6 +102,10 @@ final class SceneController {
     }
     private var allowsCharge: Bool { policy.animates && !overPanel }
 
+    init() {
+        reloadSpritePacks()
+    }
+
     func start() {
         let time = CACurrentMediaTime()
         treePosition = mousePosition
@@ -109,9 +115,11 @@ final class SceneController {
         motion.reset(at: treePosition)
         lastFrame = time - 1.0 / 60
         lastMelt = time
+        reloadSpritePacks()
+        renderer = MetalRenderer(art: art)
         observeEnvironment()
         installMouseMonitors()
-        poll(time)
+        poll(time, redraw: true)
         pollTimer = timer(interval: 1.0 / 12, tolerance: 0.012) { [weak self] in
             self?.poll(CACurrentMediaTime())
         }
@@ -119,6 +127,11 @@ final class SceneController {
 
     func preferencesChanged() {
         guard !stopped else { return }
+        if builtInPreviewStyle != preferences.visualStyle, !preferences.availablePacks.isEmpty {
+            preferences.availablePacks[0] = packStore.builtInPack(visualStyle: preferences.visualStyle)
+            builtInPreviewStyle = preferences.visualStyle
+        }
+        applySelectedPack()
         if !preferences.snow || !preferences.enabled { overlays.values.forEach { $0.clearSnow() } }
         if !preferences.trail { field.resetTrail() }
         if preferences.textInputStyle == .none { lastTextPose = nil }
@@ -141,6 +154,34 @@ final class SceneController {
         night = preferences.isNight
         configureShake()
         poll(CACurrentMediaTime(), redraw: true)
+    }
+
+    func selectSpritePack(_ id: String) {
+        preferences.selectedPackID = id
+        if let manifest = preferences.availablePacks.first(where: { $0.id == id })?.manifest {
+            preferences.visualStyle = manifest.style
+        }
+        preferencesChanged()
+    }
+
+    func reloadSpritePacks() {
+        preferences.availablePacks = packStore.loadPacks(visualStyle: preferences.visualStyle)
+        builtInPreviewStyle = preferences.visualStyle
+        if !preferences.availablePacks.contains(where: { $0.id == preferences.selectedPackID }) {
+            preferences.selectedPackID = SpritePackManifest.builtInTreeID
+        }
+        applySelectedPack()
+        if pollTimer != nil { poll(CACurrentMediaTime(), redraw: true) }
+    }
+
+    func openLocalSpritePacksFolder() {
+        packStore.openLocalDirectory()
+    }
+
+    private func applySelectedPack() {
+        let activePack = preferences.availablePacks.first { $0.id == preferences.selectedPackID }
+            ?? preferences.availablePacks.first { $0.id == SpritePackManifest.builtInTreeID }
+        if art.setActivePack(activePack) { renderer?.refreshAtlas(art: art) }
     }
 
     func menuTracking(_ open: Bool) {
@@ -536,6 +577,7 @@ final class SceneController {
                          sweep: state.animates, displays: displays, vortex: vortex)
 
         var scene = Scene(isNight: night, isPixel: preferences.visualStyle == .pixel, time: lightTime)
+        scene.customPointer = art.activePack?.manifest.map { CustomPointerSpec(pointer: $0.pointer) }
         var nativeBeamExclusion: CGRect?
         if !state.wantsHiddenCursor || (state.showsTextCursor && textDisplay == nil) { visibility.restore() }
         if usable {
