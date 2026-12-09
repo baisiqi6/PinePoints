@@ -1,7 +1,7 @@
 import Testing
 import PineCore
 
-@Test func bothTextCursorsYieldAndUnrecognizedGeometryStaysNative() {
+@Test func classifiesBothTextOrientationsAndUnknownGeometry() {
     let arrow = CursorSignature(width: 20, height: 24, hotX: 1, hotY: 1)
     let hand = CursorSignature(width: 20, height: 24, hotX: 5, hotY: 1)
     let beam = CursorSignature(width: 16, height: 24, hotX: 8, hotY: 12)
@@ -10,19 +10,19 @@ import PineCore
 
     #expect(classifier.classify(arrow) == .arrow)
     #expect(classifier.classify(hand) == .pointingHand)
-    #expect(classifier.classify(beam) == .textInput)
-    #expect(classifier.classify(vertical) == .textInput)
+    #expect(classifier.classify(beam) == .textInput(vertical: false))
+    #expect(classifier.classify(vertical) == .textInput(vertical: true))
     #expect(classifier.classify(nil) == .other)
     #expect(classifier.classify(.init(width: 20, height: 24, hotX: 10, hotY: 12)) == .other)
-    #expect(CursorClassifier(arrow: arrow, hand: hand, beams: [arrow]).classify(arrow) == .textInput)
+    #expect(CursorClassifier(arrow: arrow, hand: hand, beams: [arrow]).classify(arrow) == .textInput(vertical: false))
 }
 
-@Test func cursorPolicyOnlyReplacesArrowAndHand() {
+@Test func cursorPolicyUsesTreesOnlyForArrowAndHand() {
     let active = ScenePolicy(enabled: true, menuOpen: false, cursor: .arrow, quiet: false)
     #expect(active.showsTree && active.animates && active.wantsHiddenCursor)
     let hand = ScenePolicy(enabled: true, menuOpen: false, cursor: .pointingHand, quiet: false)
     #expect(hand.showsTree && hand.animates && hand.wantsHiddenCursor)
-    for cursor in [CursorKind.textInput, .other] {
+    for cursor in [CursorKind.textInput(vertical: false), .other] {
         let yielding = ScenePolicy(enabled: true, menuOpen: false, cursor: cursor, quiet: false)
         #expect(!yielding.showsTree && !yielding.animates && !yielding.wantsHiddenCursor)
     }
@@ -34,7 +34,29 @@ import PineCore
     #expect(!menu.showsTree && !menu.wantsHiddenCursor)
 }
 
-@Test func visibilityBalancesOnlySuccessfulChangesAndDebouncesRehide() {
+@Test(arguments: [false, true]) func textReplacementRespectsStyleAndMenu(vertical: Bool) {
+    let beam = CursorKind.textInput(vertical: vertical)
+    for enabled in [false, true] {
+        for menuOpen in [false, true] {
+            for replaces in [false, true] {
+                let state = ScenePolicy(enabled: enabled, menuOpen: menuOpen, cursor: beam,
+                                        quiet: true, replacesTextCursor: replaces)
+                let wantsReplacement = enabled && !menuOpen && replaces
+                #expect(state.showsTextCursor == wantsReplacement)
+                #expect(state.wantsHiddenCursor == wantsReplacement)
+                #expect(!state.showsTree && !state.animates)
+            }
+        }
+    }
+    for cursor in [CursorKind.arrow, .pointingHand, .other] {
+        let state = ScenePolicy(enabled: true, menuOpen: false, cursor: cursor,
+                                quiet: false, replacesTextCursor: true)
+        #expect(!state.showsTextCursor)
+        #expect(state.wantsHiddenCursor == (cursor != .other))
+    }
+}
+
+@Test func visibilityBalancesSuccessfulChangesAndRehidesImmediately() {
     var ownership = CursorOwnership()
     #expect(ownership.action(wantsHidden: true, time: 1) == .hide)
     // A failed hide leaves no show owed.
@@ -48,6 +70,5 @@ import PineCore
     ownership.complete(.show, time: 1.2)
     #expect(!ownership.isHiddenByUs)
     #expect(ownership.action(wantsHidden: false, time: 1.21) == nil)
-    #expect(ownership.action(wantsHidden: true, time: 1.29) == nil)
-    #expect(ownership.action(wantsHidden: true, time: 1.52) == .hide)
+    #expect(ownership.action(wantsHidden: true, time: 1.21) == .hide)
 }

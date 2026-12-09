@@ -40,6 +40,8 @@ public struct PointerMotion {
     public private(set) var velocity = Vector.zero
     public private(set) var acceleration = Vector.zero
     private var brakeCooldown = 0.0
+    private var runDirection = Vector.zero
+    private var runDuration = 0.0
 
     public init() {}
 
@@ -48,6 +50,8 @@ public struct PointerMotion {
         velocity = .zero
         acceleration = .zero
         brakeCooldown = 0
+        runDirection = .zero
+        runDuration = 0
     }
 
     public mutating func sample(_ point: Vector, dt: Double) -> Vector? {
@@ -61,8 +65,18 @@ public struct PointerMotion {
         position = point
         brakeCooldown = max(0, brakeCooldown - dt)
 
+        let previousRun = runDuration
+        if measured.length < 80 {
+            runDuration = 0
+        } else if measured.dot(runDirection) >= measured.length * 0.78 {
+            runDuration += dt
+        } else {
+            runDuration = dt
+            runDirection = measured * (1 / measured.length)
+        }
+
         let speed = previous.length
-        guard brakeCooldown == 0, speed > 420,
+        guard brakeCooldown == 0, previousRun >= 0.150, speed > 420,
               measured.dot(previous) / speed < speed * 0.70,
               acceleration.dot(previous) / speed < -4_800 else { return nil }
         brakeCooldown = 0.28
@@ -78,9 +92,13 @@ public struct TreeMotion {
 
     public init() {}
 
-    public var isAtRest: Bool {
-        abs(angle) < 0.002 && abs(angularVelocity) < 0.025
-            && abs(1 - squash) < 0.002 && abs(squashVelocity) < 0.025
+    public var isAtRest: Bool { isSettled(hovering: false, pressed: false) }
+
+    public func isSettled(hovering: Bool, pressed: Bool) -> Bool {
+        let restingAngle = hovering ? 0.10 : 0
+        let restingSquash = pressed ? 0.90 : 1
+        return abs(angle - restingAngle) < 0.002 && abs(angularVelocity) < 0.025
+            && abs(restingSquash - squash) < 0.002 && abs(squashVelocity) < 0.025
     }
 
     public mutating func update(

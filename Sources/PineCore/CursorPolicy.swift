@@ -1,7 +1,12 @@
 import Foundation
 
 public enum CursorKind: Equatable {
-    case arrow, pointingHand, textInput, other
+    case arrow, pointingHand, textInput(vertical: Bool), other
+
+    public var textOrientation: Bool? {
+        if case let .textInput(vertical) = self { return vertical }
+        return nil
+    }
 }
 
 public struct CursorSignature: Equatable {
@@ -31,7 +36,7 @@ public struct CursorClassifier {
 
     public func classify(_ signature: CursorSignature?) -> CursorKind {
         guard let signature else { return .other }
-        if beams.contains(signature) { return .textInput }
+        if let index = beams.firstIndex(of: signature) { return .textInput(vertical: index == 1) }
         if signature == arrow { return .arrow }
         if signature == hand { return .pointingHand }
         return .other
@@ -40,13 +45,15 @@ public struct CursorClassifier {
 
 public struct ScenePolicy: Equatable {
     public let showsTree: Bool
+    public let showsTextCursor: Bool
     public let animates: Bool
     public let wantsHiddenCursor: Bool
 
-    public init(enabled: Bool, menuOpen: Bool, cursor: CursorKind, quiet: Bool) {
+    public init(enabled: Bool, menuOpen: Bool, cursor: CursorKind, quiet: Bool, replacesTextCursor: Bool = false) {
         showsTree = enabled && !menuOpen && (cursor == .arrow || cursor == .pointingHand)
+        showsTextCursor = enabled && !menuOpen && cursor.textOrientation != nil && replacesTextCursor
         animates = showsTree && !quiet
-        wantsHiddenCursor = showsTree
+        wantsHiddenCursor = showsTree || showsTextCursor
     }
 }
 
@@ -56,19 +63,15 @@ public struct CursorOwnership {
     }
 
     public private(set) var isHiddenByUs = false
-    private var lastShow = -Double.infinity
-
     public init() {}
 
-    public func action(wantsHidden: Bool, time: Double) -> Action? {
+    public func action(wantsHidden: Bool, time _: Double) -> Action? {
         guard wantsHidden != isHiddenByUs else { return nil }
-        if !wantsHidden { return .show }
-        // WindowServer can apply a successful show asynchronously.
-        return time - lastShow > 0.30 ? .hide : nil
+        // A successful show balances our hide. A ready replacement can take over again immediately.
+        return wantsHidden ? .hide : .show
     }
 
-    public mutating func complete(_ action: Action, time: Double) {
+    public mutating func complete(_ action: Action, time _: Double) {
         isHiddenByUs = action == .hide
-        if action == .show { lastShow = time }
     }
 }

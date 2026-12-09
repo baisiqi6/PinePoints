@@ -1,31 +1,32 @@
 import AppKit
 import CoreGraphics
+import ImageIO
+import PineCore
 
 @MainActor
 struct Sprite {
     let image: CGImage
     let bounds: CGRect
+    let isGlass: Bool
 
-    func draw(in context: CGContext, opacity: CGFloat = 1) {
-        guard opacity > 0 else { return }
-        context.saveGState()
-        context.setAlpha(opacity)
-        context.draw(image, in: bounds)
-        context.restoreGState()
+    init(image: CGImage, bounds: CGRect, isGlass: Bool = false) {
+        self.image = image
+        self.bounds = bounds
+        self.isGlass = isGlass
     }
 }
 
 @MainActor
 final class TreeArtRenderer {
-    struct Art {
-        let tree: Sprite
-        let star: Sprite
-        let hover: Sprite
-    }
+    static let treeHeight = 42.0
+    static let glassStarCenter = Vector(x: 0.0371, y: -0.0992) * treeHeight
+    static let fallbackStarCenter = Vector(x: 0, y: -4.6)
 
     struct Atlas {
-        let day: Art
-        let night: Art
+        let day: Sprite
+        let night: Sprite
+        let beams: [Sprite?]
+        let fallbackStar: Sprite?
         let flakes: [Sprite]
         let sparkle: Sprite
         let comet: Sprite
@@ -33,14 +34,19 @@ final class TreeArtRenderer {
     }
 
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    private var atlases: [Int: Atlas] = [:]
-    private(set) var sparkleColor = CGColor(red: 1, green: 0.78, blue: 0.50, alpha: 1)
+    private var sparkleColor = CGColor(red: 1, green: 0.78, blue: 0.50, alpha: 1)
+
+    private lazy var dayTree = loadGlass("tree_day", height: Self.treeHeight, tree: true)
+    private lazy var nightTree = loadGlass("tree_night", height: Self.treeHeight, tree: true)
+    private lazy var beams = [
+        loadGlass("beam_candle", height: 25),
+        loadGlass("beam_star", height: 26),
+        loadGlass("beam_snow", height: 24),
+        loadGlass("beam_pine", height: 24),
+    ]
 
     init() {
         refreshAccent()
-        // Cache both Retina densities before the first animated frame.
-        _ = atlas(scale: 2)
-        _ = atlas(scale: 3)
     }
 
     @discardableResult
@@ -52,13 +58,11 @@ final class TreeArtRenderer {
                          accent.blueComponent * 0.42 + 0.36 * 0.58)
         guard next != sparkleColor else { return false }
         sparkleColor = next
-        atlases.removeAll(keepingCapacity: true)
         return true
     }
 
     func atlas(scale: CGFloat) -> Atlas {
         let density = scale > 2 ? 3 : 2
-        if let cached = atlases[density] { return cached }
 
         let flakes = (0..<14).map { variant in
             makeSprite(bounds: CGRect(x: -8, y: -8, width: 16, height: 16), density: density) {
@@ -81,28 +85,54 @@ final class TreeArtRenderer {
         let mist = makeSprite(bounds: CGRect(x: -8, y: -8, width: 16, height: 16), density: density) { c in
             self.glow(c, at: .zero, radius: 8, tint: self.color(0.92, 0.97, 1), alpha: 0.72)
         }
-        let result = Atlas(day: makeArt(density: density, night: false),
-                           night: makeArt(density: density, night: true),
-                           flakes: flakes, sparkle: sparkle, comet: comet, mist: mist)
-        atlases[density] = result
-        return result
+        let fallbackStar = beams[1] == nil
+            ? makeSprite(bounds: CGRect(x: -5, y: -5, width: 10, height: 10), density: density) {
+                self.drawStar(in: $0, center: .zero)
+            }
+            : nil
+        return Atlas(day: dayTree ?? makeTree(density: density, night: false),
+                     night: nightTree ?? makeTree(density: density, night: true),
+                     beams: beams, fallbackStar: fallbackStar,
+                     flakes: flakes, sparkle: sparkle, comet: comet, mist: mist)
+    }
+
+    private func loadGlass(_ name: String, height: Double, tree: Bool = false) -> Sprite? {
+        let relativePath = "Sprites/\(name).png"
+        let project = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let candidates = [Bundle.main.resourceURL?.appendingPathComponent(relativePath),
+                          project.appendingPathComponent("Assets/" + relativePath)]
+        for url in candidates.compactMap({ $0 }) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
+            let width = height * Double(image.width) / Double(image.height)
+            let bounds = tree
+                ? CGRect(x: -width * 16 / 179, y: -height, width: width, height: height)
+                : CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
+            // Decode at the source size. The atlas reads the bytes in RGBA order.
+            guard let context = rgbaContext(width: image.width, height: image.height) else { continue }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            guard let decoded = context.makeImage() else { continue }
+            return Sprite(image: decoded, bounds: bounds, isGlass: true)
+        }
+        return nil
     }
 
     func statusIcon() -> NSImage {
         let icon = makeSprite(bounds: CGRect(x: -9, y: 0, width: 18, height: 18), density: 3) { c in
             let silhouette = CGMutablePath()
-            silhouette.move(to: CGPoint(x: 0, y: 1.5))
-            for point in [CGPoint(x: -4.0, y: 7.0), CGPoint(x: -2.4, y: 7.0),
-                          CGPoint(x: -5.7, y: 10.7), CGPoint(x: -3.5, y: 10.7),
-                          CGPoint(x: -7, y: 14.0), CGPoint(x: -1.0, y: 14.0),
-                          CGPoint(x: -1.0, y: 16.4), CGPoint(x: 1.0, y: 16.4),
-                          CGPoint(x: 1.0, y: 14.0), CGPoint(x: 7, y: 14.0),
-                          CGPoint(x: 3.5, y: 10.7), CGPoint(x: 5.7, y: 10.7),
-                          CGPoint(x: 2.4, y: 7.0), CGPoint(x: 4.0, y: 7.0)] {
+            silhouette.move(to: CGPoint(x: 0, y: 6.05))
+            for point in [CGPoint(x: -3.75, y: 9.65), CGPoint(x: -2.35, y: 9.65),
+                          CGPoint(x: -5.25, y: 12.45), CGPoint(x: -3.65, y: 12.45),
+                          CGPoint(x: -6.65, y: 15.25), CGPoint(x: -1.10, y: 15.25),
+                          CGPoint(x: -1.10, y: 17.0), CGPoint(x: 1.10, y: 17.0),
+                          CGPoint(x: 1.10, y: 15.25), CGPoint(x: 6.65, y: 15.25),
+                          CGPoint(x: 3.65, y: 12.45), CGPoint(x: 5.25, y: 12.45),
+                          CGPoint(x: 2.35, y: 9.65), CGPoint(x: 3.75, y: 9.65)] {
                 silhouette.addLine(to: point)
             }
             silhouette.closeSubpath()
             c.addPath(silhouette)
+            c.addPath(self.starPath(center: CGPoint(x: 0, y: 3.40), tips: 5, outer: 2.50, inner: 1.12))
             c.setFillColor(CGColor(gray: 0, alpha: 1))
             c.fillPath()
         }
@@ -112,39 +142,35 @@ final class TreeArtRenderer {
         return image
     }
 
-    private func makeArt(density: Int, night: Bool) -> Art {
-        let tree = makeSprite(bounds: CGRect(x: -23, y: 4, width: 46, height: 34), density: density) {
-            self.drawTree(in: $0, night: night)
+    private func makeTree(density: Int, night: Bool) -> Sprite {
+        makeSprite(bounds: CGRect(x: -16, y: 0, width: 32, height: Self.treeHeight), density: density) { c in
+            self.drawTree(in: c, night: night)
+            self.drawStar(in: c, center: CGPoint(x: 0, y: 4.6))
         }
-        let star = makeSprite(bounds: CGRect(x: -13, y: -8, width: 26, height: 26), density: density) { c in
-            let center = CGPoint(x: 0, y: 4.6)
-            if night { self.glow(c, at: center, radius: 12.4, tint: self.color(1, 0.70, 0.20), alpha: 0.50) }
-            let star = self.starPath(center: center, tips: 5, outer: 4.6, inner: 2.03)
-            c.saveGState()
-            c.addPath(star)
-            c.clip()
-            self.gradient(c, from: CGPoint(x: -2, y: 0), to: CGPoint(x: 2.5, y: 8.7),
-                          colors: [self.color(1, 1, 0.89), self.color(1, 0.83, 0.40), self.color(0.88, 0.43, 0.13)])
-            c.addPath(star)
-            c.setStrokeColor(self.color(0.68, 0.35, 0.076, alpha: 0.75))
-            c.setLineWidth(0.54)
-            c.strokePath()
-            c.restoreGState()
+    }
 
-            let facet = CGMutablePath()
-            facet.move(to: .zero)
-            facet.addLine(to: center)
-            facet.addLine(to: CGPoint(x: -4.34, y: 3.18))
-            facet.closeSubpath()
-            c.addPath(facet)
-            c.setFillColor(self.color(1, 1, 0.96, alpha: 0.47))
-            c.fillPath()
-        }
-        let hover = makeSprite(bounds: CGRect(x: -14, y: -10, width: 28, height: 28), density: density) { c in
-            self.glow(c, at: CGPoint(x: 0, y: 4), radius: 13.5,
-                      tint: self.color(1, 0.79, 0.30), alpha: night ? 0.54 : 0.36)
-        }
-        return Art(tree: tree, star: star, hover: hover)
+    private func drawStar(in c: CGContext, center: CGPoint) {
+        let star = starPath(center: center, tips: 5, outer: 4.6, inner: 2.03)
+        c.saveGState()
+        c.addPath(star)
+        c.clip()
+        gradient(c, from: CGPoint(x: center.x - 2, y: center.y - 4.6),
+                 to: CGPoint(x: center.x + 2.5, y: center.y + 4.1),
+                 colors: [color(1, 1, 0.89), color(1, 0.83, 0.40), color(0.88, 0.43, 0.13)])
+        c.addPath(star)
+        c.setStrokeColor(color(0.68, 0.35, 0.076, alpha: 0.75))
+        c.setLineWidth(0.54)
+        c.strokePath()
+        c.restoreGState()
+
+        let facet = CGMutablePath()
+        facet.move(to: CGPoint(x: center.x, y: center.y - 4.6))
+        facet.addLine(to: center)
+        facet.addLine(to: CGPoint(x: center.x - 4.34, y: center.y - 1.42))
+        facet.closeSubpath()
+        c.addPath(facet)
+        c.setFillColor(color(1, 1, 0.96, alpha: 0.47))
+        c.fillPath()
     }
 
     private func drawTree(in c: CGContext, night: Bool) {
@@ -315,12 +341,16 @@ final class TreeArtRenderer {
         return path
     }
 
+    private func rgbaContext(width: Int, height: Int) -> CGContext? {
+        CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: colorSpace, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue
+                      | CGImageAlphaInfo.premultipliedLast.rawValue)
+    }
+
     private func makeSprite(bounds: CGRect, density: Int, draw: (CGContext) -> Void) -> Sprite {
         let scale = CGFloat(density)
         // All call sites use small, fixed-size sprite bounds.
-        let c = CGContext(data: nil, width: Int(bounds.width * scale), height: Int(bounds.height * scale),
-                          bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
-                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let c = rgbaContext(width: Int(bounds.width * scale), height: Int(bounds.height * scale))!
         c.scaleBy(x: scale, y: scale)
         c.translateBy(x: -bounds.minX, y: bounds.maxY)
         c.scaleBy(x: 1, y: -1)

@@ -3,13 +3,49 @@ import CoreGraphics
 import QuartzCore
 import PineCore
 
+private struct CursorTransition {
+    enum Mode { case tree, text, other }
+    private static let duration = 0.24
+    private var mode = Mode.other
+    private var start = -Double.infinity
+    private var from = 0.0
+
+    mutating func update(to next: Mode, at now: Double, animated: Bool) -> Double {
+        if next != mode {
+            from = amount(at: now)
+            start = animated && next != .other && mode != .other ? now : -.infinity
+            mode = next
+        }
+        if !animated { start = -.infinity }
+        return amount(at: now)
+    }
+
+    func isRunning(at now: Double) -> Bool { now - start < Self.duration }
+
+    private func amount(at now: Double) -> Double {
+        let target = mode == .text ? 1.0 : 0.0
+        let progress = min(1, (now - start) / Self.duration)
+        return from + (target - from) * progress
+    }
+
+    static func alpha(_ phase: Double) -> Double { phase * phase * (3 - 2 * phase) }
+
+    static func rebound(_ phase: Double) -> Double {
+        let tail = phase - 1
+        return 1 + tail * tail * (2.70158 * tail + 1.70158)
+    }
+}
+
 @MainActor
 final class SceneController {
     let preferences = Preferences()
     let art = TreeArtRenderer()
+    var popoverFrame: () -> CGRect? = { nil }
 
+    private lazy var renderer = MetalRenderer(art: art)
     private let visibility = CursorVisibilityController()
     private let classifier = SystemCursorClassifier()
+    private let accessDefaults = UserDefaults(suiteName: "com.apple.universalaccess")
     private var overlays: [CGDirectDisplayID: DisplayOverlay] = [:]
     private var frameTimer: Timer?
     private var pollTimer: Timer?
@@ -19,45 +55,61 @@ final class SceneController {
 
     private var cursor = CursorKind.other
     private var quiet: QuietReasons = []
-    private var menuOpen = false
+    private var trackingMenu = false
+    private var overDemoField = false
+    private var overPanel = false
     private var pressed = false
+    private var dragged = false
     private var night = false
+    private var cursorScale = 1.0
+    private var primaryTop: CGFloat?
 
     private var motion = PointerMotion()
     private var tree = TreeMotion()
     private var field = ParticleField(seed: UInt64.random(in: .min ... .max))
+    private var textEffect = TextInputEffect()
+    private var shake = ShakeLocate()
+    private var transition = CursorTransition()
+    private var lastTextPose: TextPose?
+    private var companion = Vector.zero
+    private var companionVelocity = Vector.zero
+    private var companionSet = false
     private var treePosition = Vector.zero
     private var treeOpacity = 0.0
     private var hover = 0.0
+    private var lastPointer = Vector.zero
+    private var lastPointerTime = 0.0
+    private var lightEpoch = 0.0
+    private var lightTime = 0.0
+    private var lastLocateTime = -Double.infinity
+    private var wasVortex = false
+    private var lastVortexSeed = -Double.infinity
 
     private var lastFrame = 0.0
     private var lastMelt = 0.0
     private var lastMist = -Double.infinity
     private var nextEnvironment = 0.0
+    private var nextCursorCheck = 0.0
 
+    private var usable: Bool { preferences.enabled && renderer != nil }
     private var policy: ScenePolicy {
-        ScenePolicy(enabled: preferences.enabled, menuOpen: menuOpen, cursor: cursor, quiet: !quiet.isEmpty)
-    }
-
-    var status: String {
-        if !preferences.enabled { return "已暂停" }
-        if !quiet.isEmpty { return "静默 · " + quiet.description }
-        if cursor == .textInput { return "静默 · 文字输入" }
-        if cursor == .other { return "静默 · 跟随系统指针" }
-        if preferences.hidesCursor && !visibility.canHide { return "运行中 · 保留系统箭头" }
-        return "运行中"
+        ScenePolicy(enabled: usable, menuOpen: trackingMenu || (overPanel && !overDemoField),
+                    cursor: cursor, quiet: !quiet.isEmpty, replacesTextCursor: preferences.textInputStyle != .none)
     }
 
     func start() {
         let time = CACurrentMediaTime()
         treePosition = mousePosition
+        lastPointer = treePosition
+        lastPointerTime = time
+        lightEpoch = time
         motion.reset(at: treePosition)
         lastFrame = time - 1.0 / 60
         lastMelt = time
         observeEnvironment()
         installMouseMonitors()
         poll(time)
-        pollTimer = timer(interval: 1.0 / 12, tolerance: 0.005) { [weak self] in
+        pollTimer = timer(interval: 1.0 / 12, tolerance: 0.012) { [weak self] in
             self?.poll(CACurrentMediaTime())
         }
     }
@@ -66,26 +118,52 @@ final class SceneController {
         guard !stopped else { return }
         if !preferences.snow || !preferences.enabled { overlays.values.forEach { $0.clearSnow() } }
         if !preferences.trail { field.resetTrail() }
+        if preferences.textInputStyle == .none { lastTextPose = nil }
         if !preferences.enabled {
             field = ParticleField(seed: UInt64.random(in: .min ... .max))
             tree = TreeMotion()
+            textEffect = TextInputEffect()
+            transition = CursorTransition()
+            lastTextPose = nil
+            companionSet = false
+            shake.cancel()
+            wasVortex = false
             treeOpacity = 0
             hover = 0
             pressed = false
+            dragged = false
         }
         night = preferences.isNight
+        configureShake()
         poll(CACurrentMediaTime(), redraw: true)
     }
 
     func menuTracking(_ open: Bool) {
-        menuOpen = open
-        pressed = false
-        if open {
-            visibility.restore()
-            treeOpacity = 0
-            field.resetTrail()
-        }
+        trackingMenu = open
+        if open { visibility.restore() }
         poll(CACurrentMediaTime(), redraw: true)
+    }
+
+    func popoverChanged(isOpen: Bool) {
+        if !isOpen { overDemoField = false }
+        poll(CACurrentMediaTime(), redraw: true)
+    }
+
+    func demoTextTracking(_ inside: Bool) {
+        overDemoField = inside
+        poll(CACurrentMediaTime(), redraw: true)
+    }
+
+    func triggerPreview(at position: Vector? = nil) {
+        guard usable, preferences.shakeLocateStyle != .off else { return }
+        let mouse = mousePosition
+        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: mouse.x, y: mouse.y)) }
+            ?? NSScreen.screens.first
+        let center = position ?? screen.map { Vector(x: $0.visibleFrame.midX, y: $0.visibleFrame.midY) } ?? mouse
+        let now = CACurrentMediaTime()
+        configureShake()
+        shake.triggerPreview(at: center, time: now)
+        advance(now)
     }
 
     @discardableResult
@@ -100,13 +178,10 @@ final class SceneController {
             monitors.removeAll()
             for (center, token) in observations { center.removeObserver(token) }
             observations.removeAll()
-        }
-        let restored = visibility.restore()
-        if restored {
-            overlays.values.forEach { $0.window.close() }
+            for overlay in overlays.values { overlay.window.close() }
             overlays.removeAll()
         }
-        return restored
+        return visibility.restore()
     }
 
     private var mousePosition: Vector {
@@ -130,21 +205,45 @@ final class SceneController {
     }
 
     private func handle(_ event: NSEvent) {
-        guard !stopped, preferences.enabled, !menuOpen else { return }
-        let animates = policy.animates
+        guard !stopped, usable else { return }
+        let now = CACurrentMediaTime()
+        let position = screenPosition(of: event)
+        let panel = isOverPanel(position)
         switch event.type {
         case .leftMouseDown:
-            guard animates else { return }
             pressed = true
-            field.pulse(at: screenPosition(of: event))
+            dragged = false
+            if !panel, !trackingMenu, policy.animates { field.pulse(at: position) }
+        case .leftMouseDragged:
+            dragged = true
+            textEffect.setDragging(true, at: now)
+            if !trackingMenu { noteInputMovement(position, eventTime: event.timestamp, now: now, panel: panel) }
         case .leftMouseUp:
+            if pressed, !dragged { textEffect.clicked(at: now) }
             pressed = false
+            dragged = false
+            textEffect.setDragging(false, at: now)
         case .scrollWheel:
-            if animates, event.scrollingDeltaY > 0 { field.lift() }
+            if !panel, !trackingMenu, policy.animates, event.scrollingDeltaY > 0 { field.lift() }
+        case .mouseMoved:
+            if !trackingMenu { noteInputMovement(position, eventTime: event.timestamp, now: now, panel: panel) }
         default:
-            break
+            return
         }
-        if policy.showsTree { wakeFrames(at: CACurrentMediaTime()) }
+        wakeFrames(at: now)
+    }
+
+    private func noteInputMovement(_ point: Vector, eventTime: Double, now: Double, panel: Bool) {
+        // Event timestamps share the monotonic clock with Core Animation. Keep delayed events bounded.
+        let time = min(now, max(now - 0.15, eventTime))
+        if !panel || overDemoField { shake.sample(point, at: time) }
+        if point != lastPointer {
+            let elapsed = time - lastPointerTime
+            let speed = elapsed > 0 && elapsed < 0.16 ? (point - lastPointer).length / elapsed : 0
+            textEffect.moved(at: now, speed: speed)
+            lastPointer = point
+            lastPointerTime = time
+        }
     }
 
     private func screenPosition(of event: NSEvent) -> Vector {
@@ -152,16 +251,21 @@ final class SceneController {
             let point = window.convertPoint(toScreen: event.locationInWindow)
             return Vector(x: point.x, y: point.y)
         }
-        if let point = event.cgEvent?.location, let primary = NSScreen.screens.first {
-            return Vector(x: point.x, y: primary.frame.maxY - point.y)
+        if let primaryTop, let point = event.cgEvent?.location {
+            return Vector(x: point.x, y: primaryTop - point.y)
         }
         return mousePosition
+    }
+
+    private func isOverPanel(_ point: Vector) -> Bool {
+        popoverFrame()?.contains(CGPoint(x: point.x, y: point.y)) == true
     }
 
     private func observeEnvironment() {
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-                     NSWorkspace.activeSpaceDidChangeNotification] {
+                     NSWorkspace.activeSpaceDidChangeNotification,
+                     NSWorkspace.didActivateApplicationNotification] {
             observe(workspace, name: name)
         }
         for name in [NSApplication.didChangeScreenParametersNotification, .NSProcessInfoPowerStateDidChange,
@@ -191,28 +295,41 @@ final class SceneController {
         let appearance = preferences.isNight
         let screensChanged = refreshDisplays()
         let accentChanged = art.refreshAccent()
-        let changed = quiet != reasons || night != appearance || screensChanged || accentChanged
+        if accentChanged { renderer?.refreshAtlas(art: art) }
+        let scale = visibility.cursorScale ?? max(1, accessDefaults?.double(forKey: "mouseDriverCursorSize") ?? 1)
+        let changed = quiet != reasons || night != appearance || screensChanged || accentChanged || scale != cursorScale
+        cursorScale = scale
         quiet = reasons
         night = appearance
+        configureShake()
         return changed
     }
 
+    private func configureShake() {
+        let allowed = !(accessDefaults?.bool(forKey: "CGDisableCursorLocationMagnification") ?? false)
+            && !quiet.contains(.fullScreen) && !quiet.contains(.lowPower)
+        shake.configure(style: preferences.shakeLocateStyle, naturalEnabled: allowed,
+                        reducedMotion: quiet.contains(.reducedMotion))
+    }
+
     private func refreshDisplays() -> Bool {
+        guard let renderer else { return false }
+        let screens = NSScreen.screens
+        primaryTop = screens.first?.frame.maxY
         var next: [CGDirectDisplayID: DisplayOverlay] = [:]
         var changed = false
-        for screen in NSScreen.screens {
+        for screen in screens {
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
             else { continue }
             let id = number.uint32Value
             let previous = overlays.removeValue(forKey: id)
-            if let overlay = previous,
-               overlay.frame == screen.frame, overlay.backingScale == screen.backingScaleFactor {
+            if let overlay = previous, overlay.frame == screen.frame, overlay.backingScale == screen.backingScaleFactor {
                 let oldGround = overlay.ground
                 overlay.updateGround(for: screen)
                 next[id] = overlay
                 if oldGround != overlay.ground { changed = true }
             } else {
-                next[id] = DisplayOverlay(screen: screen, art: art)
+                next[id] = DisplayOverlay(screen: screen, renderer: renderer)
                 previous?.window.close()
                 changed = true
             }
@@ -223,29 +340,50 @@ final class SceneController {
         return changed
     }
 
+    private func readCursor(at position: Vector, time now: Double) -> Bool {
+        let panel = isOverPanel(position)
+        let next: CursorKind
+        if !usable || trackingMenu {
+            next = .other
+        } else if panel, overDemoField {
+            // SwiftUI's native text field owns the I-beam. Use its hover state before WindowServer catches up.
+            next = .textInput(vertical: false)
+        } else {
+            next = classifier.classify()
+        }
+        let changed = cursor != next || overPanel != panel
+        cursor = next
+        overPanel = panel
+        nextCursorCheck = now + 1.0 / 60
+        let wantsReplaceTextCursor = policy.showsTextCursor && preferences.hidesCursor && visibility.canHide
+        if (cursor.textOrientation != nil && !wantsReplaceTextCursor) || (panel && !overDemoField) || trackingMenu {
+            visibility.restore()
+        }
+        return changed
+    }
+
     private func poll(_ now: TimeInterval, redraw: Bool = false) {
         guard !stopped else { return }
-        let nextCursor = preferences.enabled ? classifier.classify() : .other
-        var changed = redraw || nextCursor != cursor
-        cursor = nextCursor
-
+        var changed = redraw
         if now >= nextEnvironment {
             if updateEnvironment() { changed = true }
-            nextEnvironment = now + 1
+            nextEnvironment = now + 1.0
         }
-        if !policy.showsTree {
-            visibility.restore()
-            if cursor == .textInput { treeOpacity = 0 }
-        }
-        if changed || (frameTimer == nil && (mousePosition != motion.position || hasSnow)) {
+        let position = mousePosition
+        if readCursor(at: position, time: now) { changed = true }
+        let locator = shake.snapshot(at: now)
+        let textDisplay = replacementDisplay(at: position, locating: locator)
+        let needsTextHandoff = policy.showsTextCursor && ((textDisplay != nil) != visibility.isHiddenByUs)
+        if changed || (frameTimer == nil && (position != motion.position || hasSnow || needsTextHandoff)) {
             advance(now)
         } else {
-            updateCursor(now)
+            updateCursor(now, position: position, locating: locator, textDisplay: textDisplay)
+            publishStatus()
         }
     }
 
     private var hasSnow: Bool {
-        preferences.enabled && preferences.snow && overlays.values.contains { !$0.snow.isEmpty }
+        usable && preferences.snow && overlays.values.contains { !$0.snow.isEmpty }
     }
 
     private func wakeFrames(at now: TimeInterval) {
@@ -271,44 +409,192 @@ final class SceneController {
         let dt = min(max(now - lastFrame, 0.001), 1.0 / 15)
         lastFrame = now
         let position = mousePosition
-        let start = motion.position
-        let state = policy
-        let hovering = state.animates && cursor == .pointingHand
+        if now >= nextCursorCheck { _ = readCursor(at: position, time: now) }
+        if (position - lastPointer).length > 0.75, now - lastPointerTime > 0.05 {
+            textEffect.moved(at: now)
+            lastPointer = position
+            lastPointerTime = now
+        }
 
+        let state = policy
+        textEffect.observe(state.showsTextCursor ? cursor : .other, at: now)
+        let activeText = textEffect.snapshot(at: now)
+        let inText = cursor.textOrientation != nil
+        let locating = usable ? shake.snapshot(at: now) : nil
+        let locatingInText = inText && locating?.isPreview == false
+        let textDisplay = replacementDisplay(at: position, locating: locating)
+        let mode: CursorTransition.Mode = activeText != nil ? .text : (state.showsTree ? .tree : .other)
+        let textAmount = transition.update(to: mode, at: now, animated: quiet.isEmpty && locating == nil)
+        let textWeight = CursorTransition.alpha(textAmount)
+        let replacingBeam = textDisplay != nil && (visibility.isHiddenByUs || textWeight >= 0.50)
+        if activeText == nil {
+            if mode != .tree || textAmount == 0 { lastTextPose = nil }
+            companionSet = false
+        }
+        if locating != nil { lastLocateTime = now }
+        let lightDeadline = max(lastPointerTime, lastLocateTime) + 2
+        if quiet.isEmpty { lightTime = min(now, lightDeadline) - lightEpoch }
+        let hoverAge = min(0.65, max(0, now - lastPointerTime))
+        let hovering = state.animates && cursor == .pointingHand && locating == nil
+        let treePressed = state.animates && pressed
+        let start = motion.position
+        let brake = state.animates ? motion.sample(position, dt: dt) : nil
         if !state.animates {
-            pressed = false
             motion.reset(at: position)
             field.resetTrail()
         }
-        let brake = state.animates ? motion.sample(position, dt: dt) : nil
+        let animateTree = state.animates && locating == nil
         tree.update(dt: dt, velocityX: motion.velocity.x, accelerationX: motion.acceleration.x,
-                    hovering: hovering, pressed: pressed, animated: state.animates)
+                    hovering: hovering, pressed: treePressed, animated: animateTree)
         hover = approach(hover, target: hovering ? 1 : 0, dt: dt, rate: 12)
-        treeOpacity = approach(treeOpacity, target: state.showsTree ? 1 : 0, dt: dt, rate: 25)
-        if state.showsTree { treePosition = position }
+        let blending = transition.isRunning(at: now)
+        let treeTarget = state.showsTree || (blending && activeText != nil)
+        if treeTarget && (blending || visibility.isHiddenByUs) { treeOpacity = 1 }
+        else if inText || overPanel || trackingMenu { treeOpacity = 0 }
+        else { treeOpacity = approach(treeOpacity, target: treeTarget ? 1 : 0, dt: dt, rate: 25) }
+        if treeTarget { treePosition = position }
 
         let scale = preferences.size.scale
         if state.animates && preferences.trail {
             field.emitTrail(from: start, to: position, velocity: motion.velocity, dt: dt)
-            if let brake {
+            if let brake, !shake.suppressesBrake(at: now) {
                 field.emitBrake(at: position, angle: tree.angle, scale: scale, squash: tree.squash, inherited: brake)
             }
         }
-
-        let snowEnabled = preferences.enabled && preferences.snow
+        let snowEnabled = usable && preferences.snow
         let displays = Array(overlays.values)
-        if snowEnabled && state.animates && (position - start).length > 1.25 {
+        let vortex = updateVortex(locating, inText: locatingInText, now: now)
+        advanceParticles(dt: dt, now: now, snow: snowEnabled, from: start, to: position,
+                         sweep: state.animates, displays: displays, vortex: vortex)
+
+        var scene = Scene(isNight: night, time: lightTime)
+        var nativeBeamExclusion: CGRect?
+        if !state.wantsHiddenCursor || (state.showsTextCursor && textDisplay == nil) { visibility.restore() }
+        if usable {
+            scene.locate = locatingInText ? nil : locating
+            scene.particles = field.particles
+            scene.pulses = field.pulses
+            if let locating, !locatingInText {
+                scene.tree = TreePose(position: locating.center, angle: tree.angle, squash: tree.squash,
+                                      scale: scale * locating.scale, opacity: 1, hover: locating.intensity * 0.35)
+            } else if treeOpacity > 0, textWeight < 1, !inText || blending {
+                let rebound = CursorTransition.rebound(1 - textAmount)
+                let angle = tree.angle + .pi / 60 * (1 - rebound) + sin(hoverAge * 7) * 0.035 * hover
+                scene.tree = TreePose(position: treePosition, angle: angle, squash: tree.squash,
+                                      scale: scale * (0.90 + 0.10 * rebound), opacity: treeOpacity * (1 - textWeight),
+                                      hover: hover)
+            }
+            if let orientation = cursor.textOrientation {
+                let geometry = classifier.beamGeometry(vertical: orientation, scale: cursorScale)
+                let center = position + geometry.offset
+                let clearance = geometry.clearance
+                nativeBeamExclusion = CGRect(x: center.x - clearance.halfWidth, y: center.y - clearance.halfHeight,
+                                              width: clearance.halfWidth * 2, height: clearance.halfHeight * 2)
+                if !replacingBeam { scene.beamExclusion = nativeBeamExclusion }
+                if let activeText, locating == nil {
+                    let textPose = makeTextPose(activeText, center: position, clearance: clearance,
+                                                drawsBeam: replacingBeam, dt: dt)
+                    lastTextPose = textPose
+                    scene.text = transitionPose(textPose, phase: textAmount, opacity: textWeight)
+                }
+            } else if var outgoing = lastTextPose, textWeight > 0, locating == nil {
+                outgoing.companion = position + (outgoing.companion - outgoing.cursor)
+                outgoing.cursor = position
+                outgoing.allowsSparks = false
+                scene.text = transitionPose(outgoing, phase: textAmount, opacity: textWeight)
+            }
+        }
+        // Submit the replacement before hiding. If the drawable or OS hide is unavailable,
+        // keep the native beam and give it the same clearance as ordinary native mode.
+        displays.forEach { $0.present(scene, showSnow: snowEnabled) }
+        updateCursor(now, position: position, locating: locating, textDisplay: textDisplay)
+        if replacingBeam && !visibility.isHiddenByUs {
+            scene.text?.drawsBeam = false
+            lastTextPose?.drawsBeam = false
+            scene.beamExclusion = nativeBeamExclusion
+            displays.forEach { $0.present(scene, showSnow: snowEnabled) }
+        }
+        publishStatus()
+
+        let textAnimating = locating == nil && activeText?.animating == true
+        let lightAnimating = night && quiet.isEmpty && now < lightDeadline
+            && (scene.tree != nil || scene.text?.style == .miniCompanion)
+        let settled = tree.isSettled(hovering: hovering && animateTree, pressed: treePressed && animateTree)
+        let busy = !field.particles.isEmpty || !field.pulses.isEmpty || !settled
+            || treeOpacity != (treeTarget ? 1 : 0) || hover != (hovering ? 1 : 0)
+            || (state.animates && (motion.velocity.length > 12 || (hovering && hoverAge < 0.65)))
+            || textAnimating || lightAnimating || blending || locating != nil
+            || displays.contains(where: \.needsFrame)
+        if busy {
+            wakeFrames(at: now)
+        } else {
+            frameTimer?.invalidate()
+            frameTimer = nil
+        }
+    }
+
+    private func makeTextPose(_ state: TextInputEffect.Snapshot, center: Vector, clearance: BeamClearance,
+                              drawsBeam: Bool, dt: Double) -> TextPose {
+        let target = center + Vector(x: 16, y: -8) * cursorScale
+        if !companionSet || (companion - target).length > 65 {
+            companion = target
+            companionVelocity = .zero
+            companionSet = true
+        }
+        let steps = max(1, Int(ceil(dt * 120)))
+        let step = dt / Double(steps)
+        for _ in 0..<steps {
+            let acceleration = (target - companion) * 310 - companionVelocity * 27
+            companionVelocity = companionVelocity + acceleration * step
+            companion = companion + companionVelocity * step
+        }
+        let delta = center - (lastTextPose?.cursor ?? center)
+        let lean = min(0.59, max(-0.59, -delta.x / max(1, dt * 1_120)))
+        return TextPose(cursor: center, clearance: clearance, scale: cursorScale, style: preferences.textInputStyle,
+                        effect: state, lean: lean, companion: companion, drawsBeam: drawsBeam,
+                        allowsSparks: !dragged && quiet.isEmpty)
+    }
+
+    private func transitionPose(_ source: TextPose, phase: Double, opacity: Double) -> TextPose {
+        var text = source
+        let rebound = CursorTransition.rebound(phase)
+        text.scale *= 0.90 + 0.10 * rebound
+        text.angle = -.pi / 60 * (1 - rebound)
+        text.opacity = opacity
+        return text
+    }
+
+    private func updateVortex(_ locate: ShakeLocate.Snapshot?, inText: Bool, now: Double) -> Vector? {
+        guard let locate, locate.style == .snowVortex, !locate.reducedMotion, !inText else {
+            wasVortex = false
+            return nil
+        }
+        if locate.releaseAge == nil {
+            if !wasVortex || now - lastVortexSeed >= 0.18 {
+                field.seedVortex(around: locate.center)
+                lastVortexSeed = now
+            }
+            wasVortex = true
+            return locate.center
+        }
+        if wasVortex { field.disperseVortex(at: locate.center) }
+        wasVortex = false
+        return nil
+    }
+
+    private func advanceParticles(dt: Double, now: Double, snow: Bool, from start: Vector, to position: Vector,
+                                  sweep: Bool, displays: [DisplayOverlay], vortex: Vector?) {
+        if snow && sweep && (position - start).length > 1.25, now - lastMist >= 0.065 {
             for display in displays {
-                if let swept = display.sweep(from: start, to: position), swept.amount > 0.16,
-                   now - lastMist >= 0.065 {
+                if let swept = display.sweep(from: start, to: position), swept.amount > 0.16 {
                     field.emitMist(at: swept.position, amount: swept.amount)
                     lastMist = now
+                    break
                 }
             }
         }
-
-        field.advance(dt: dt) { start, particle in
-            guard snowEnabled else { return false }
+        field.advance(dt: dt, vortex: vortex) { start, particle in
+            guard snow else { return false }
             var hit: (DisplayOverlay, Vector)?
             for display in displays {
                 if let point = display.ground.crossing(from: start, to: particle.position),
@@ -320,46 +606,48 @@ final class SceneController {
             display.deposit(at: point.x, amount: (0.13 + 0.44 * particle.style.snow) * particle.scale)
             return true
         }
-
         if now - lastMelt >= 1.0 / 12 {
-            if snowEnabled { displays.forEach { $0.melt(dt: now - lastMelt) } }
+            if snow { displays.forEach { $0.melt(dt: now - lastMelt) } }
             lastMelt = now
-        }
-
-        var scene = Scene(isNight: night)
-        if preferences.enabled && !menuOpen {
-            if treeOpacity > 0, cursor != .textInput {
-                scene.tree = TreePose(position: treePosition, angle: tree.angle, squash: tree.squash,
-                                      scale: scale, opacity: treeOpacity, hover: hover,
-                                      starRotation: sin(now * 1.9) * 0.19 * hover)
-            }
-            scene.particles = field.particles
-            scene.pulses = field.pulses
-        }
-        displays.forEach { $0.present(scene, showSnow: snowEnabled && !menuOpen) }
-        updateCursor(now)
-
-        let busy = !field.particles.isEmpty || !field.pulses.isEmpty || !tree.isAtRest
-            || treeOpacity != (state.showsTree ? 1 : 0) || hover != (hovering ? 1 : 0)
-            || (state.animates && (hovering || pressed || motion.velocity.length > 12))
-        if busy {
-            wakeFrames(at: now)
-        } else {
-            frameTimer?.invalidate()
-            frameTimer = nil
         }
     }
 
-    private func updateCursor(_ now: TimeInterval) {
-        let tip = CGPoint(x: treePosition.x, y: treePosition.y)
-        let starCenter = CGPoint(x: tip.x, y: tip.y - 4.6 * preferences.size.scale)
-        // Keep the system arrow when the screen edge clips the star below its tip.
-        let canSeeStar = overlays.values.contains { $0.frame.contains(tip) }
-            && overlays.values.contains { $0.frame.contains(starCenter) }
-        visibility.update(
-            wantsHidden: policy.wantsHiddenCursor && preferences.hidesCursor && canSeeStar && treeOpacity >= 0.76,
-            time: now
-        )
+    private func replacementDisplay(at position: Vector, locating: ShakeLocate.Snapshot?) -> DisplayOverlay? {
+        guard policy.showsTextCursor, locating == nil, preferences.hidesCursor, visibility.canHide else { return nil }
+        let point = CGPoint(x: position.x, y: position.y)
+        return overlays.values.first { $0.frame.contains(point) && $0.window.isVisible }
+    }
+
+    private func updateCursor(_ now: TimeInterval, position: Vector, locating: ShakeLocate.Snapshot?,
+                              textDisplay: DisplayOverlay?) {
+        let state = policy
+        if state.showsTextCursor {
+            let beamReady = textDisplay?.submittedTextBeam == position
+            // Hold an existing replacement across a missed drawable, but never hide against a stale frame.
+            let continuing = visibility.isHiddenByUs
+                && (textDisplay?.submittedTextBeam != nil || textDisplay?.submittedTree != nil)
+            let canSeeCursor = beamReady || continuing
+            visibility.update(wantsHidden: canSeeCursor && locating == nil, time: now)
+            return
+        }
+        let tip = locating?.isPreview == false ? locating?.center ?? treePosition : treePosition
+        let treeReady = treeOpacity >= 0.76 && overlays.values.contains { $0.submittedTree == tip }
+        let outgoingBeamReady = visibility.isHiddenByUs && transition.isRunning(at: now)
+            && overlays.values.contains { $0.submittedTextBeam == position }
+        visibility.update(wantsHidden: state.wantsHiddenCursor && preferences.hidesCursor
+                          && (treeReady || outgoingBeamReady) && locating?.isPreview != true, time: now)
+    }
+
+    private func publishStatus() {
+        let status: String
+        if !preferences.enabled { status = "已暂停" }
+        else if renderer == nil { status = "静默 · Metal 不可用" }
+        else if !quiet.isEmpty { status = "静默 · " + quiet.description }
+        else if cursor.textOrientation != nil { status = "运行中 · 文字输入" }
+        else if cursor == .other { status = "静默 · 跟随系统指针" }
+        else if preferences.hidesCursor && !visibility.canHide { status = "运行中 · 保留系统指针" }
+        else { status = "运行中" }
+        if preferences.status != status { preferences.status = status }
     }
 
     private func approach(_ value: Double, target: Double, dt: Double, rate: Double) -> Double {

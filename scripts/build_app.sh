@@ -17,8 +17,13 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 bundle="$staging/PinePoints.app"
-mkdir -p "$bundle/Contents/MacOS"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Sprites"
 install -m 755 "$bin_path/PinePoints" "$bundle/Contents/MacOS/PinePoints"
+install -m 644 Assets/AppIcon.icns "$bundle/Contents/Resources/AppIcon.icns"
+for sprite in Assets/Sprites/*.png; do
+    [ -f "$sprite" ] || continue
+    install -m 644 "$sprite" "$bundle/Contents/Resources/Sprites/"
+done
 
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -31,12 +36,14 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <string>app.pinepoints.macos</string>
     <key>CFBundleName</key>
     <string>PinePoints</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.3.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>4</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

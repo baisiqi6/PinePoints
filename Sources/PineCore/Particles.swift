@@ -76,7 +76,7 @@ public struct ParticleField {
             let position = start + segment * ((Double(index) + 0.5) / Double(count))
             let drift = Vector(x: range(-20, 20), y: range(-25, 9))
             spawn(at: position, velocity: velocity * 0.30 + drift, style: style,
-                  scale: range(0.66, 1.21), life: range(1.4, 3.1) * (1 - 0.6 * style.comet))
+                  scale: flakeScale(0.66, 1.21, snow: style.snow), life: range(1.4, 3.1) * (1 - 0.6 * style.comet))
         }
     }
 
@@ -91,7 +91,7 @@ public struct ParticleField {
             let position = tip + (branch * scale).rotated(by: angle)
             let scatter = Vector(x: side * range(3, 25), y: range(-14, 47))
             spawn(at: position, velocity: inherited * 0.30 + scatter, style: style,
-                  scale: range(0.44, 0.85), life: range(1.0, 2.45))
+                  scale: flakeScale(0.64, 1.12, snow: 1), life: range(1.0, 2.45))
         }
     }
 
@@ -121,8 +121,42 @@ public struct ParticleField {
 
     public mutating func lift() { liftTime = 0.45 }
 
+    public mutating func seedVortex(around center: Vector) {
+        let neighbors = particles.reduce(into: 0) { count, particle in
+            if (particle.position - center).length < 400, particle.life - particle.age > 0.22 { count += 1 }
+        }
+        guard neighbors < 18 else { return }
+        for _ in neighbors..<18 {
+            let angle = range(0, 2 * .pi)
+            let offset = Vector(x: cos(angle), y: sin(angle)) * range(220, 390)
+            let style = TrailStyle(speed: range(0, 350))
+            spawn(at: center + offset, velocity: offset * -0.65, style: style,
+                  scale: flakeScale(0.60, 0.94, snow: style.snow), life: range(0.9, 1.9))
+        }
+    }
+
+    public mutating func disperseVortex(at center: Vector) {
+        for index in particles.indices {
+            let offset = particles[index].position - center
+            let distance = offset.length
+            if distance > 0.01, distance < 145 {
+                particles[index].velocity = particles[index].velocity + offset * (210 / distance)
+            }
+        }
+        for index in 0..<18 {
+            let angle = Double(index) * .pi / 9
+            let direction = Vector(x: cos(angle), y: sin(angle))
+            let position = center + direction * range(6, 14)
+            let velocity = direction * range(62, 167)
+            let style = TrailStyle(speed: range(100, 450))
+            spawn(at: position, velocity: velocity, style: style,
+                  scale: flakeScale(0.62, 0.98, snow: style.snow), life: range(0.4, 0.85))
+        }
+        emitMist(at: center, amount: 1.5)
+    }
+
     /// The landing callback returns true when the particle crossed an enabled snow line.
-    public mutating func advance(dt: Double, lands: (Vector, Particle) -> Bool) {
+    public mutating func advance(dt: Double, vortex: Vector? = nil, lands: (Vector, Particle) -> Bool) {
         guard dt > 0 else { return }
         for index in pulses.indices { pulses[index].age += dt }
         pulses.removeAll { $0.age >= LightPulse.duration }
@@ -137,9 +171,21 @@ public struct ParticleField {
             particle.age += dt
             guard particle.age < particle.life else { continue }
             let start = particle.position
-            let air = 8 * sin(particle.age * 5.5 + Double(particle.variant))
+            let snow = particle.isMist ? 0 : particle.style.snow
+            let phase = Double(particle.variant)
+            let air = (1 - snow) * 8 * sin(particle.age * 5.5 + phase)
             particle.velocity = particle.velocity * drag + Vector(x: air * dt, y: gravity)
-            particle.position = start + particle.velocity * dt
+            if let vortex {
+                let offset = vortex - start
+                let distance = offset.length
+                if distance > 0.01, distance < 400 {
+                    let tangent = Vector(x: offset.y, y: -offset.x)
+                    let flow = offset * (1.65 + 135 / max(20, distance)) + tangent * 1.1
+                    particle.velocity = particle.velocity + (flow - particle.velocity) * min(1, dt * 6)
+                }
+            }
+            let drift = (sin(particle.age * 3.1 + phase) - sin((particle.age - dt) * 3.1 + phase)) * 1.25 * snow
+            particle.position = start + particle.velocity * dt + Vector(x: drift, y: 0)
             if !particle.isMist, lands(start, particle) { continue }
             particles[live] = particle
             live += 1
@@ -153,9 +199,18 @@ public struct ParticleField {
     ) {
         guard particles.count < limit else { return }
         let variant = Int(random() * 14)
-        let spin = range(-1.9, 1.9)
+        let spinLimit = Double.pi / 9
+        let spin = range(-spinLimit, spinLimit)
         particles.append(Particle(position: position, velocity: velocity, life: life,
                                   style: style, variant: variant, scale: scale, spin: spin, isMist: mist))
+    }
+
+    private mutating func flakeScale(_ low: Double, _ high: Double, snow: Double) -> Double {
+        let unit = random()
+        let snowLow = low - 0.32
+        let flake = snowLow + (high - snowLow) * pow(unit, 1.8)
+        let ordinary = low + (high - low) * unit
+        return ordinary + (flake - ordinary) * snow
     }
 
     private mutating func range(_ low: Double, _ high: Double) -> Double {

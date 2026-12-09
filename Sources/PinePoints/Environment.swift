@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import PineCore
+import Combine
 
 enum AppearanceMode: Int, CaseIterable {
     case system, day, night
@@ -8,8 +9,8 @@ enum AppearanceMode: Int, CaseIterable {
     var title: String {
         switch self {
         case .system: "跟随系统"
-        case .day: "始终白天"
-        case .night: "始终夜间亮灯"
+        case .day: "白天"
+        case .night: "夜间"
         }
     }
 }
@@ -35,15 +36,24 @@ enum PointerSize: Int, CaseIterable {
 }
 
 @MainActor
-final class Preferences {
+final class Preferences: ObservableObject {
     private let defaults = UserDefaults.standard
 
-    var enabled: Bool { didSet { defaults.set(enabled, forKey: "treeEnabled") } }
-    var hidesCursor: Bool { didSet { defaults.set(hidesCursor, forKey: "hideSystemCursor") } }
-    var trail: Bool { didSet { defaults.set(trail, forKey: "showTrail") } }
-    var snow: Bool { didSet { defaults.set(snow, forKey: "dockSnow") } }
-    var size: PointerSize { didSet { defaults.set(size.rawValue, forKey: "pointerSize") } }
-    var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: "appearanceMode") } }
+    @Published var enabled: Bool { didSet { defaults.set(enabled, forKey: "treeEnabled") } }
+    @Published var hidesCursor: Bool { didSet { defaults.set(hidesCursor, forKey: "hideSystemCursor") } }
+    @Published var trail: Bool { didSet { defaults.set(trail, forKey: "showTrail") } }
+    @Published var snow: Bool { didSet { defaults.set(snow, forKey: "dockSnow") } }
+    @Published var size: PointerSize { didSet { defaults.set(size.rawValue, forKey: "pointerSize") } }
+    @Published var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: "appearanceMode") } }
+
+    @Published var textInputStyle: TextInputStyle {
+        didSet { defaults.set(textInputStyle.rawValue, forKey: "textInputStyle") }
+    }
+    @Published var shakeLocateStyle: ShakeLocateStyle {
+        didSet { defaults.set(shakeLocateStyle.rawValue, forKey: "shakeLocateStyle") }
+    }
+    @Published var status = "正在启动"
+    @Published var demoText = ""
 
     init() {
         defaults.register(defaults: [
@@ -53,6 +63,8 @@ final class Preferences {
             "dockSnow": true,
             "pointerSize": PointerSize.standard.rawValue,
             "appearanceMode": AppearanceMode.system.rawValue,
+            "textInputStyle": TextInputStyle.candle.rawValue,
+            "shakeLocateStyle": ShakeLocateStyle.snowGlobe.rawValue,
         ])
         enabled = defaults.bool(forKey: "treeEnabled")
         hidesCursor = defaults.bool(forKey: "hideSystemCursor")
@@ -60,6 +72,8 @@ final class Preferences {
         snow = defaults.bool(forKey: "dockSnow")
         size = PointerSize(rawValue: defaults.integer(forKey: "pointerSize")) ?? .standard
         appearance = AppearanceMode(rawValue: defaults.integer(forKey: "appearanceMode")) ?? .system
+        textInputStyle = TextInputStyle(rawValue: defaults.string(forKey: "textInputStyle") ?? "") ?? .candle
+        shakeLocateStyle = ShakeLocateStyle(rawValue: defaults.string(forKey: "shakeLocateStyle") ?? "") ?? .snowGlobe
     }
 
     var isNight: Bool {

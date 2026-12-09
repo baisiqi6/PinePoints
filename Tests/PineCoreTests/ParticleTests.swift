@@ -78,3 +78,16 @@ import PineCore
     field.advance(dt: 4) { _, _ in false }
     #expect(field.particles.isEmpty)
 }
+
+@Test func brakeSnowFavorsSmallFlakesWithOccasionalLargeSlowSpinningFlakes() {
+    var field = ParticleField(seed: 42)
+    for _ in 0..<40 {
+        field.emitBrake(at: .zero, angle: 0, scale: 1, squash: 1, inherited: .zero)
+    }
+    let flakes = field.particles
+    let small = flakes.filter { $0.scale < 0.72 }.count
+    let large = flakes.filter { $0.scale > 1.0 }.count
+    #expect(small > flakes.count * 3 / 5)
+    #expect(large > 0 && large < flakes.count / 5)
+    #expect(flakes.allSatisfy { abs($0.spin) <= .pi / 9 })
+}
