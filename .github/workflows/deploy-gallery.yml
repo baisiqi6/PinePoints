@@ -1,0 +1,35 @@
+name: Deploy Sprite Gallery
+
+on:
+  push:
+    branches: [main]
+    paths: ['Themes/**', 'Assets/Sprites/**', 'scripts/build_gallery.py', 'scripts/validate_themes.py', '.github/workflows/deploy-gallery.yml']
+  workflow_dispatch:
+
+permissions: { contents: read, pages: write, id-token: write }
+
+concurrency: { group: pages, cancel-in-progress: true }
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/validate_themes.py
+      - run: python3 scripts/build_gallery.py --out _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

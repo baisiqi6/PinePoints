@@ -3,6 +3,8 @@
 欢迎为 **PinePoints** 投稿你的自定义指针精灵！  
 只需一个文件夹（`pack.json` + 1 张透明背景 PNG），**不需要修改任何 Swift 代码**，即可让所有 PinePoints 用户一键切换或拖入本地使用。
 
+在 [PinePoints 社区精灵画廊](https://baisiqi6.github.io/PinePoints/) 试玩现有作品并下载精灵包。
+
 ---
 
 ## 目录结构

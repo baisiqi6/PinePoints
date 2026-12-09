@@ -1,0 +1,21 @@
+name: Validate Sprite Packs
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['Themes/**', 'scripts/validate_themes.py', '.github/workflows/validate-themes.yml']
+  push:
+    branches: [main]
+    paths: ['Themes/**', 'scripts/validate_themes.py', '.github/workflows/validate-themes.yml']
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/validate_themes.py

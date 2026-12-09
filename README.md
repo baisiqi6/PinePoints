@@ -26,6 +26,8 @@ open dist/PinePoints.app
 
 ## 精灵社区与本地换肤
 
+在 [PinePoints 社区精灵画廊](https://baisiqi6.github.io/PinePoints/) 试玩光标并下载精灵包。
+
 按 `⌃⌥P` 打开面板，在「精灵角色」中即时切换内置圣诞树和社区精灵。选择自定义精灵会应用它推荐的画面风格，随后仍可手动切换。感谢 @lipingmiao028-lgtm 投稿社区精灵 #01「钢笔手绘小雪人」。
 
 点击文件夹图标打开 `~/Library/Application Support/PinePoints/Themes/`，将包含 `pack.json` 和 PNG 的精灵文件夹拖进去，再点击刷新。修改清单或图片后也可以直接刷新。同 ID 的有效本地精灵优先于随应用打包的精灵。制作和投稿方法见 [精灵社区指南](Themes/README.md)。
