@@ -94,16 +94,16 @@ public struct TreeMotion {
 
     public var isAtRest: Bool { isSettled(hovering: false, pressed: false) }
 
-    public func isSettled(hovering: Bool, pressed: Bool) -> Bool {
+    public func isSettled(hovering: Bool, pressed: Bool, charge: Double = 0) -> Bool {
         let restingAngle = hovering ? 0.10 : 0
-        let restingSquash = pressed ? 0.90 : 1
+        let restingSquash = targetSquash(pressed: pressed, charge: charge)
         return abs(angle - restingAngle) < 0.002 && abs(angularVelocity) < 0.025
             && abs(restingSquash - squash) < 0.002 && abs(squashVelocity) < 0.025
     }
 
     public mutating func update(
         dt: Double, velocityX: Double, accelerationX: Double,
-        hovering: Bool, pressed: Bool, animated: Bool
+        hovering: Bool, pressed: Bool, animated: Bool, charge: Double = 0
     ) {
         guard dt > 0 else { return }
         if !animated {
@@ -115,7 +115,7 @@ public struct TreeMotion {
         } else {
             let tilt = (hovering ? 0.10 : 0) - velocityX * 0.00027 - accelerationX * 0.000013
             let targetAngle = min(0.42, max(-0.42, tilt))
-            let targetSquash = pressed ? 0.90 : 1
+            let targetSquash = targetSquash(pressed: pressed, charge: charge)
             let steps = max(1, Int(ceil(dt * 120)))
             let h = dt / Double(steps)
             for _ in 0..<steps {
@@ -129,5 +129,9 @@ public struct TreeMotion {
         if isAtRest, !pressed, !hovering || !animated {
             self = TreeMotion()
         }
+    }
+
+    private func targetSquash(pressed: Bool, charge: Double) -> Double {
+        pressed ? 0.90 - 0.045 * min(1, max(0, charge)) : 1
     }
 }

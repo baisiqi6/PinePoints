@@ -31,6 +31,7 @@ public struct Particle {
     public let scale: Double
     public let spin: Double
     public let isMist: Bool
+    public let isChargeSpark: Bool
 
     public var opacity: Double {
         min(1, (life - age) / min(0.8, life * 0.7))
@@ -41,11 +42,13 @@ public struct Particle {
 
 public struct LightPulse {
     public let center: Vector
+    public let strength: Double
     public fileprivate(set) var age = 0.0
     static let duration = 0.36
+    static let maximumStrength = 2.3
 
     public var progress: Double { min(1, age / Self.duration) }
-    public var radius: Double { 3 + 33 * (1 - pow(1 - progress, 2)) }
+    public var radius: Double { strength * (3 + 33 * (1 - pow(1 - progress, 2))) }
 }
 
 public struct ParticleField {
@@ -106,17 +109,32 @@ public struct ParticleField {
         }
     }
 
-    public mutating func pulse(at center: Vector) {
-        let reach = 72.0
+    public mutating func pulse(at center: Vector, strength: Double = 1) {
+        let strength = min(LightPulse.maximumStrength, max(1, strength))
+        let pushScale = 1 + (strength - 1) / (LightPulse.maximumStrength - 1)
+        let reach = 72 * pushScale
         for index in particles.indices {
             let offset = particles[index].position - center
             let distance = offset.length
             guard distance > 0.01, distance < reach else { continue }
-            let strength = 240 * pow(1 - distance / reach, 1.5)
-            particles[index].velocity = particles[index].velocity + offset * (strength / distance)
+            let impulse = 240 * pushScale * pow(1 - distance / reach, 1.5)
+            particles[index].velocity = particles[index].velocity + offset * (impulse / distance)
         }
         if pulses.count == 12 { pulses.removeFirst() }
-        pulses.append(LightPulse(center: center))
+        pulses.append(LightPulse(center: center, strength: strength))
+    }
+
+    public mutating func emitChargeBurst(at center: Vector, charge: Double) {
+        let charge = min(1, max(0, charge))
+        let count = min(8 + Int(charge * 16), limit - particles.count)
+        let style = TrailStyle(speed: 580)
+        for index in 0..<count {
+            let angle = 2 * .pi * (Double(index) + range(0, 1)) / Double(count)
+            let speed = range(42, 100) * (1 + 0.65 * charge)
+            let velocity = Vector(x: cos(angle), y: sin(angle)) * speed
+            spawn(at: center, velocity: velocity, style: style, scale: range(0.65, 1.18),
+                  life: range(0.35, 0.75), chargeSpark: true)
+        }
     }
 
     public mutating func lift() { liftTime = 0.45 }
@@ -195,14 +213,15 @@ public struct ParticleField {
 
     private mutating func spawn(
         at position: Vector, velocity: Vector, style: TrailStyle,
-        scale: Double, life: Double, mist: Bool = false
+        scale: Double, life: Double, mist: Bool = false, chargeSpark: Bool = false
     ) {
         guard particles.count < limit else { return }
         let variant = Int(random() * 14)
         let spinLimit = Double.pi / 9
         let spin = range(-spinLimit, spinLimit)
         particles.append(Particle(position: position, velocity: velocity, life: life,
-                                  style: style, variant: variant, scale: scale, spin: spin, isMist: mist))
+                                  style: style, variant: variant, scale: scale, spin: spin, isMist: mist,
+                                  isChargeSpark: chargeSpark))
     }
 
     private mutating func flakeScale(_ low: Double, _ high: Double, snow: Double) -> Double {

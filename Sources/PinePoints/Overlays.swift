@@ -3,11 +3,15 @@ import PineCore
 
 struct TreePose: Equatable {
     let position: Vector
-    let angle: Double
+    var angle: Double
     let squash: Double
     let scale: Double
     let opacity: Double
     let hover: Double
+    var charge = 0.0
+    var litCount = 0
+    var starReady = false
+    var chargeAge = 0.0
 
     func point(_ offset: Vector) -> Vector {
         position + (Vector(x: offset.x, y: offset.y * squash) * scale).rotated(by: angle)
@@ -88,15 +92,14 @@ final class DisplayOverlay {
     var needsFrame: Bool { view.needsFrame }
 
     func present(_ scene: Scene, showSnow: Bool) {
-        // Keep the last submitted beam if the renderer could not acquire a frame this time.
+        // Keep the last submitted cursor if the renderer could not acquire a frame this time.
         if view.present(scene, snow: showSnow && !snow.isEmpty ? snow : nil, ground: ground, snowDirty: snowDirty) {
             submittedTextBeam = scene.text.flatMap { text in
-                text.drawsBeam && text.opacity >= 0.5 && view.hasContent && contains(text.cursor)
+                text.drawsBeam && text.opacity > 0.05 && view.hasContent && contains(text.cursor)
                     ? text.cursor : nil
             }
             submittedTree = scene.tree.flatMap { tree in
-                tree.opacity >= 0.24 && view.hasContent
-                    && contains(tree.position) && contains(tree.point(TreeArtRenderer.glassStarCenter))
+                tree.opacity > 0.05 && view.hasContent && contains(tree.position)
                     ? tree.position : nil
             }
         }

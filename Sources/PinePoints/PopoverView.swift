@@ -200,7 +200,7 @@ struct PopoverView: View {
 
     private var footer: some View {
         HStack {
-            Text("v0.3.0 · ⌃⌥P 唤出").monospacedDigit().foregroundStyle(.secondary)
+            Text("v0.3.1 · ⌃⌥P 唤出").monospacedDigit().foregroundStyle(.secondary)
             Spacer()
             Button("退出并恢复指针 (⌘Q)", action: onQuit)
                 .buttonStyle(.plain)

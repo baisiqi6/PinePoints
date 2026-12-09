@@ -38,11 +38,14 @@ final class CursorVisibilityController {
     private typealias MainConnection = @convention(c) () -> Int32
     private typealias GetScale = @convention(c) (Int32, UnsafeMutablePointer<Float>) -> Int32
     private typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+    private typealias IsVisible = @convention(c) (Int32) -> Bool
 
     private let log = Logger(subsystem: "app.pinepoints.macos", category: "cursor")
     private var skyLight: UnsafeMutableRawPointer?
     private var connection: Int32 = 0
     private var getScale: GetScale?
+    private var setProperty: SetProperty?
+    private var isVisible: IsVisible?
     private var ownership = CursorOwnership()
     private(set) var canHide = false
 
@@ -55,9 +58,12 @@ final class CursorVisibilityController {
         if let scaleSymbol = dlsym(library, "SLSGetCursorScale") {
             getScale = unsafeBitCast(scaleSymbol, to: GetScale.self)
         }
+        if let visibilitySymbol = dlsym(library, "SLSCursorIsVisible") {
+            isVisible = unsafeBitCast(visibilitySymbol, to: IsVisible.self)
+        }
         guard let propertySymbol = dlsym(library, "SLSSetConnectionProperty") else { return }
-        let setProperty = unsafeBitCast(propertySymbol, to: SetProperty.self)
-        canHide = setProperty(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
+        setProperty = unsafeBitCast(propertySymbol, to: SetProperty.self)
+        canHide = reassertBackgroundPermission()
     }
 
     isolated deinit {
@@ -72,14 +78,33 @@ final class CursorVisibilityController {
 
     var isHiddenByUs: Bool { ownership.isHiddenByUs }
 
+    @discardableResult
+    func reassertBackgroundPermission() -> Bool {
+        setProperty?(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
+    }
+
     func update(wantsHidden: Bool, time: TimeInterval) {
-        guard let action = ownership.action(wantsHidden: wantsHidden && canHide, time: time) else { return }
+        let shouldHide = wantsHidden && canHide
+        let systemVisible = shouldHide && isHiddenByUs && isVisible?(connection) == true
+        guard let action = ownership.action(wantsHidden: shouldHide, systemVisible: systemVisible, time: time)
+        else { return }
         let display = CGMainDisplayID()
-        let result = action == .hide ? CGDisplayHideCursor(display) : CGDisplayShowCursor(display)
+        if action == .rehide {
+            // Release our original hide before attempting a new one.
+            let result = CGDisplayShowCursor(display)
+            guard result == .success else {
+                log.error("Could not balance cursor hide: \(result.rawValue)")
+                return
+            }
+            ownership.complete(.show, time: time)
+            reassertBackgroundPermission()
+        }
+
+        let result = action == .show ? CGDisplayShowCursor(display) : CGDisplayHideCursor(display)
         if result == .success {
-            ownership.complete(action, time: time)
+            ownership.complete(action, time: CACurrentMediaTime())
         } else {
-            if action == .hide { canHide = false }
+            if action != .show { canHide = false }
             log.error("Cursor visibility change failed: \(result.rawValue)")
         }
     }

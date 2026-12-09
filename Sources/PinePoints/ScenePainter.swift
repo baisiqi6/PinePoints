@@ -40,6 +40,7 @@ struct ScenePainter {
         (Vector(x: 0.296, y: -0.750), SIMD3(0.45, 0.88, 1)),
         (Vector(x: 0.135, y: -0.805), SIMD3(1, 0.74, 0.24)),
     ]
+    private static let jewelChargeOrder = jewels.indices.sorted { jewels[$0].0.y < jewels[$1].0.y }
 
     let frame: CGRect
     let backingScale: CGFloat
@@ -69,7 +70,8 @@ struct ScenePainter {
         }
         for particle in scene.particles { draw(particle) }
         for pulse in scene.pulses {
-            ring(at: pulse.center, radius: pulse.radius, width: 0.82, alpha: pow(1 - pulse.progress, 1.6) * 0.85)
+            ring(at: pulse.center, radius: pulse.radius, width: 0.82 * sqrt(pulse.strength),
+                 alpha: pow(1 - pulse.progress, 1.6) * 0.85 * sqrt(pulse.strength))
         }
         if let tree = scene.tree { draw(tree, lit: lit, time: scene.time) }
         if let text = scene.text { draw(text, night: scene.isNight, lightTime: scene.time) }
@@ -83,6 +85,15 @@ struct ScenePainter {
     private mutating func draw(_ particle: Particle) {
         let p = particle
         let alpha = p.opacity
+        if p.isChargeSpark {
+            let angle = Double(p.variant) * 0.43 + p.age * p.spin * 6
+            let size = 6 * p.scale
+            glow(at: p.position, width: size, height: size * 0.32, angle: angle,
+                 color: gold, alpha: alpha * 0.86, falloff: 1.6, layer: .additive)
+            glow(at: p.position, width: size * 0.75, height: size * 0.32, angle: angle + .pi / 2,
+                 color: gold, alpha: alpha * 0.65, falloff: 1.6, layer: .additive)
+            return
+        }
         if p.isMist {
             sprite(.mist, at: p.position, scale: p.scale * 0.95, squeeze: 0.72, alpha: alpha * 0.52)
             return
@@ -102,22 +113,68 @@ struct ScenePainter {
                angle: angle + 4.4 * p.age * p.spin, alpha: alpha * p.style.star)
     }
 
-    private mutating func draw(_ tree: TreePose, lit: Bool, time: Double) {
+    private mutating func draw(_ pose: TreePose, lit: Bool, time: Double) {
+        var tree = pose
+        if tree.starReady {
+            tree.angle += 0.015 * sin(tree.chargeAge * 2 * .pi * 12)
+        }
         let id: AtlasSprite = lit ? .nightTree : .dayTree
         sprite(id, at: tree.position, scale: tree.scale, squeeze: tree.squash,
                angle: tree.angle, alpha: tree.opacity)
         if tiles[id.rawValue]?.isGlass == true {
-            for (index, (position, color)) in Self.jewels.enumerated() {
-                let intensity = lit ? 0.7 + 0.3 * sin(1.3 * time + Double(index) * 2.399963) : 0.22
-                glow(at: tree.point(position * TreeArtRenderer.treeHeight), width: 6.0 * tree.scale,
-                     height: 6.0 * tree.scale * tree.squash, angle: tree.angle,
-                     color: color, alpha: 0.34 * intensity * tree.opacity, falloff: 1.65, layer: .additive)
+            if tree.charge > 0 {
+                drawChargeJewels(tree)
+            } else {
+                for (index, (position, color)) in Self.jewels.enumerated() {
+                    let intensity = lit ? 0.7 + 0.3 * sin(1.3 * time + Double(index) * 2.399963) : 0.22
+                    glow(at: tree.point(position * TreeArtRenderer.treeHeight), width: 6.0 * tree.scale,
+                         height: 6.0 * tree.scale * tree.squash, angle: tree.angle,
+                         color: color, alpha: 0.34 * intensity * tree.opacity, falloff: 1.65, layer: .additive)
+                }
             }
         }
-        glow(at: tree.point(starOffset(lit: lit)), width: 18 * tree.scale,
+        let star = tree.point(starOffset(lit: lit))
+        glow(at: star, width: 18 * tree.scale,
              height: 17 * tree.scale * tree.squash, angle: tree.angle,
              color: gold, alpha: tree.opacity * ((lit ? 0.22 : 0) + 0.24 * tree.hover),
              falloff: 2.0, layer: .additive)
+        if tree.charge > 0 { drawChargeStar(tree, center: star) }
+    }
+
+    private mutating func drawChargeJewels(_ tree: TreePose) {
+        let step = tree.charge * 8 - Double(tree.litCount - 1)
+        for (rank, index) in Self.jewelChargeOrder.enumerated() {
+            let (position, color) = Self.jewels[index]
+            let lit = rank < tree.litCount
+            let pulse = rank == tree.litCount - 1 ? 0.18 * sin(.pi * step) : 0
+            let width = (lit ? 9 * (1 + pulse) : 5) * tree.scale
+            glow(at: tree.point(position * TreeArtRenderer.treeHeight), width: width,
+                 height: width * tree.squash, angle: tree.angle, color: color,
+                 alpha: (lit ? 0.73 + pulse : 0.05) * tree.opacity, falloff: 1.65, layer: .additive)
+        }
+    }
+
+    private mutating func drawChargeStar(_ tree: TreePose, center: Vector) {
+        let breath = tree.starReady ? 1 + 0.12 * sin(tree.chargeAge * 7) : 1
+        let radius = (6 + 5 * tree.charge) * tree.scale * breath
+        let light = tree.charge * tree.opacity * breath
+        glow(at: center, width: radius * 3, height: radius * 3,
+             color: gold, alpha: 0.48 * light, falloff: 1.8, layer: .additive)
+        ring(at: center, radius: radius, width: 0.75 * tree.scale, alpha: 0.26 * light, layer: .additive)
+
+        // One fleck starts inward every 120 ms, overlapping its predecessor near the star.
+        let tick = tree.chargeAge / 0.12
+        for previous in 0...1 {
+            let index = floor(tick) - Double(previous)
+            let travel = (tick - index) / 1.6
+            guard index >= 0, travel < 1 else { continue }
+            let angle = 2.399963 * index
+            let direction = Vector(x: cos(angle), y: sin(angle))
+            let point = center + direction * (24 * tree.scale * (1 - travel))
+            let size = 3.4 * tree.scale
+            glow(at: point, width: size, height: size, color: gold,
+                 alpha: 0.54 * tree.charge * tree.opacity * sin(.pi * travel), falloff: 1.4, layer: .additive)
+        }
     }
 
     private func starOffset(lit: Bool) -> Vector {
@@ -397,9 +454,9 @@ struct ScenePainter {
               angle: angles[edge], color: gold, alpha: alpha)
     }
 
-    private mutating func ring(at center: Vector, radius: Double, width: Double, alpha: Double) {
+    private mutating func ring(at center: Vector, radius: Double, width: Double, alpha: Double, layer: Layer = .back) {
         shape(.ring, at: center, width: (radius + 4) * 2, height: (radius + 4) * 2,
-              color: gold, alpha: alpha, data: SIMD4(Float(radius), Float(width), 0, 0))
+              color: gold, alpha: alpha, layer: layer, data: SIMD4(Float(radius), Float(width), 0, 0))
     }
 
     private mutating func line(from start: Vector, to end: Vector, colors: SIMD3<Float>, alpha: Double,

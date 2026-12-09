@@ -72,3 +72,28 @@ import PineCore
     #expect(ownership.action(wantsHidden: false, time: 1.21) == nil)
     #expect(ownership.action(wantsHidden: true, time: 1.21) == .hide)
 }
+
+@Test func externalCursorVisibilityRehidesOnlyAfterDebounce() {
+    var ownership = CursorOwnership()
+    ownership.complete(.hide, time: 1)
+
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.24) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.25) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: false, time: 1.50) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.50) == .rehide)
+
+    ownership.complete(.rehide, time: 1.50)
+    #expect(ownership.isHiddenByUs)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.75) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.76) == .rehide)
+}
+
+@Test func releasingCursorOwnershipBypassesRehideDebounce() {
+    var ownership = CursorOwnership()
+    ownership.complete(.hide, time: 1)
+
+    #expect(ownership.action(wantsHidden: false, systemVisible: true, time: 1.01) == .show)
+    #expect(ownership.action(wantsHidden: false, systemVisible: true, time: 1.50) == .show)
+    ownership.complete(.show, time: 1.50)
+    #expect(ownership.action(wantsHidden: false, systemVisible: true, time: 1.51) == nil)
+}

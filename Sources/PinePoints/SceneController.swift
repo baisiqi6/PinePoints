@@ -67,6 +67,8 @@ final class SceneController {
     private var motion = PointerMotion()
     private var tree = TreeMotion()
     private var field = ParticleField(seed: UInt64.random(in: .min ... .max))
+    private var chargeLights = ChargeLights()
+    private var chargeWindow: CGWindowID?
     private var textEffect = TextInputEffect()
     private var shake = ShakeLocate()
     private var transition = CursorTransition()
@@ -96,6 +98,7 @@ final class SceneController {
         ScenePolicy(enabled: usable, menuOpen: trackingMenu || (overPanel && !overDemoField),
                     cursor: cursor, quiet: !quiet.isEmpty, replacesTextCursor: preferences.textInputStyle != .none)
     }
+    private var allowsCharge: Bool { policy.animates && !overPanel }
 
     func start() {
         let time = CACurrentMediaTime()
@@ -120,6 +123,7 @@ final class SceneController {
         if !preferences.trail { field.resetTrail() }
         if preferences.textInputStyle == .none { lastTextPose = nil }
         if !preferences.enabled {
+            chargeLights.cancel()
             field = ParticleField(seed: UInt64.random(in: .min ... .max))
             tree = TreeMotion()
             textEffect = TextInputEffect()
@@ -145,7 +149,8 @@ final class SceneController {
     }
 
     func popoverChanged(isOpen: Bool) {
-        if !isOpen { overDemoField = false }
+        if isOpen { chargeLights.cancel() }
+        else { overDemoField = false }
         poll(CACurrentMediaTime(), redraw: true)
     }
 
@@ -170,6 +175,7 @@ final class SceneController {
     func stop() -> Bool {
         if !stopped {
             stopped = true
+            chargeLights.cancel()
             frameTimer?.invalidate()
             pollTimer?.invalidate()
             frameTimer = nil
@@ -214,11 +220,31 @@ final class SceneController {
             pressed = true
             dragged = false
             if !panel, !trackingMenu, policy.animates { field.pulse(at: position) }
+            chargeLights.cancel()
+            if event.clickCount == 1, !panel, !trackingMenu {
+                _ = readCursor(at: position, time: now)
+                if allowsCharge, shake.snapshot(at: now) == nil {
+                    chargeWindow = frontmostWindow()
+                    chargeLights.begin(at: position, time: min(now, event.timestamp))
+                }
+            }
         case .leftMouseDragged:
             dragged = true
+            chargeLights.move(to: position, time: now)
+            if chargeLights.isPendingOrCharging { _ = readCursor(at: position, time: now) }
             textEffect.setDragging(true, at: now)
             if !trackingMenu { noteInputMovement(position, eventTime: event.timestamp, now: now, panel: panel) }
         case .leftMouseUp:
+            if chargeLights.isPendingOrCharging {
+                _ = readCursor(at: position, time: now)
+                chargeLights.move(to: position, time: now)
+                if let charge = chargeLights.release(at: min(now, event.timestamp)),
+                   allowsCharge, shake.snapshot(at: now) == nil,
+                   frontmostWindow() == chargeWindow, !FullScreenDetector.hasFrontmostFullScreenWindow() {
+                    field.pulse(at: position, strength: 1 + 1.3 * charge)
+                    field.emitChargeBurst(at: position, charge: charge)
+                }
+            }
             if pressed, !dragged { textEffect.clicked(at: now) }
             pressed = false
             dragged = false
@@ -261,11 +287,23 @@ final class SceneController {
         popoverFrame()?.contains(CGPoint(x: point.x, y: point.y)) == true
     }
 
+    private func frontmostWindow() -> CGWindowID? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]] else { return nil }
+        // WindowServer lists windows front to back. Only normal window IDs are needed.
+        return windows.first {
+            ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+        }?[kCGWindowNumber as String] as? CGWindowID
+    }
+
     private func observeEnvironment() {
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
                      NSWorkspace.activeSpaceDidChangeNotification,
-                     NSWorkspace.didActivateApplicationNotification] {
+                     NSWorkspace.didActivateApplicationNotification,
+                     NSWorkspace.didWakeNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
             observe(workspace, name: name)
         }
         for name in [NSApplication.didChangeScreenParametersNotification, .NSProcessInfoPowerStateDidChange,
@@ -279,6 +317,15 @@ final class SceneController {
         let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                let applicationOrSpaceChanged = name == NSWorkspace.didActivateApplicationNotification
+                    || name == NSWorkspace.activeSpaceDidChangeNotification
+                if applicationOrSpaceChanged {
+                    self.chargeLights.cancel()
+                }
+                if applicationOrSpaceChanged || name == NSWorkspace.didWakeNotification
+                    || name == NSWorkspace.sessionDidBecomeActiveNotification {
+                    self.visibility.reassertBackgroundPermission()
+                }
                 self.nextEnvironment = 0
                 self.poll(CACurrentMediaTime(), redraw: true)
             }
@@ -355,6 +402,7 @@ final class SceneController {
         cursor = next
         overPanel = panel
         nextCursorCheck = now + 1.0 / 60
+        if !allowsCharge { chargeLights.cancel() }
         let wantsReplaceTextCursor = policy.showsTextCursor && preferences.hidesCursor && visibility.canHide
         if (cursor.textOrientation != nil && !wantsReplaceTextCursor) || (panel && !overDemoField) || trackingMenu {
             visibility.restore()
@@ -371,12 +419,16 @@ final class SceneController {
         }
         let position = mousePosition
         if readCursor(at: position, time: now) { changed = true }
+        if chargeLights.isPendingOrCharging, frontmostWindow() != chargeWindow {
+            chargeLights.cancel()
+            changed = true
+        }
         let locator = shake.snapshot(at: now)
         let textDisplay = replacementDisplay(at: position, locating: locator)
         let needsTextHandoff = policy.showsTextCursor && ((textDisplay != nil) != visibility.isHiddenByUs)
         if changed || (frameTimer == nil && (position != motion.position || hasSnow || needsTextHandoff)) {
             advance(now)
-        } else {
+        } else if frameTimer == nil {
             updateCursor(now, position: position, locating: locator, textDisplay: textDisplay)
             publishStatus()
         }
@@ -421,12 +473,18 @@ final class SceneController {
         let activeText = textEffect.snapshot(at: now)
         let inText = cursor.textOrientation != nil
         let locating = usable ? shake.snapshot(at: now) : nil
+        if !allowsCharge || locating != nil { chargeLights.cancel() }
+        chargeLights.move(to: position, time: now)
+        let charging = chargeLights.snapshot(at: now)
+        let charge = charging?.charge ?? 0
         let locatingInText = inText && locating?.isPreview == false
         let textDisplay = replacementDisplay(at: position, locating: locating)
         let mode: CursorTransition.Mode = activeText != nil ? .text : (state.showsTree ? .tree : .other)
         let textAmount = transition.update(to: mode, at: now, animated: quiet.isEmpty && locating == nil)
         let textWeight = CursorTransition.alpha(textAmount)
-        let replacingBeam = textDisplay != nil && (visibility.isHiddenByUs || textWeight >= 0.50)
+        let replacingBeam = textDisplay != nil
+        let canReplaceCursor = preferences.hidesCursor && visibility.canHide
+        let treeWeight = state.showsTree && canReplaceCursor ? 1 : 1 - textWeight
         if activeText == nil {
             if mode != .tree || textAmount == 0 { lastTextPose = nil }
             companionSet = false
@@ -445,11 +503,11 @@ final class SceneController {
         }
         let animateTree = state.animates && locating == nil
         tree.update(dt: dt, velocityX: motion.velocity.x, accelerationX: motion.acceleration.x,
-                    hovering: hovering, pressed: treePressed, animated: animateTree)
+                    hovering: hovering, pressed: treePressed, animated: animateTree, charge: charge)
         hover = approach(hover, target: hovering ? 1 : 0, dt: dt, rate: 12)
         let blending = transition.isRunning(at: now)
         let treeTarget = state.showsTree || (blending && activeText != nil)
-        if treeTarget && (blending || visibility.isHiddenByUs) { treeOpacity = 1 }
+        if treeTarget && (canReplaceCursor || blending || visibility.isHiddenByUs) { treeOpacity = 1 }
         else if inText || overPanel || trackingMenu { treeOpacity = 0 }
         else { treeOpacity = approach(treeOpacity, target: treeTarget ? 1 : 0, dt: dt, rate: 25) }
         if treeTarget { treePosition = position }
@@ -477,12 +535,13 @@ final class SceneController {
             if let locating, !locatingInText {
                 scene.tree = TreePose(position: locating.center, angle: tree.angle, squash: tree.squash,
                                       scale: scale * locating.scale, opacity: 1, hover: locating.intensity * 0.35)
-            } else if treeOpacity > 0, textWeight < 1, !inText || blending {
+            } else if treeOpacity > 0, treeWeight > 0, !replacingBeam, !inText || blending {
                 let rebound = CursorTransition.rebound(1 - textAmount)
                 let angle = tree.angle + .pi / 60 * (1 - rebound) + sin(hoverAge * 7) * 0.035 * hover
                 scene.tree = TreePose(position: treePosition, angle: angle, squash: tree.squash,
-                                      scale: scale * (0.90 + 0.10 * rebound), opacity: treeOpacity * (1 - textWeight),
-                                      hover: hover)
+                                      scale: scale * (0.90 + 0.10 * rebound), opacity: treeOpacity * treeWeight,
+                                      hover: hover, charge: charge, litCount: charging?.litCount ?? 0,
+                                      starReady: charging?.starReady ?? false, chargeAge: charging?.chargeAge ?? 0)
             }
             if let orientation = cursor.textOrientation {
                 let geometry = classifier.beamGeometry(vertical: orientation, scale: cursorScale)
@@ -495,11 +554,12 @@ final class SceneController {
                     let textPose = makeTextPose(activeText, center: position, clearance: clearance,
                                                 drawsBeam: replacingBeam, dt: dt)
                     lastTextPose = textPose
-                    scene.text = transitionPose(textPose, phase: textAmount, opacity: textWeight)
+                    scene.text = transitionPose(textPose, phase: textAmount, opacity: replacingBeam ? 1 : textWeight)
                 }
             } else if var outgoing = lastTextPose, textWeight > 0, locating == nil {
                 outgoing.companion = position + (outgoing.companion - outgoing.cursor)
                 outgoing.cursor = position
+                outgoing.drawsBeam = false
                 outgoing.allowsSparks = false
                 scene.text = transitionPose(outgoing, phase: textAmount, opacity: textWeight)
             }
@@ -510,6 +570,7 @@ final class SceneController {
         updateCursor(now, position: position, locating: locating, textDisplay: textDisplay)
         if replacingBeam && !visibility.isHiddenByUs {
             scene.text?.drawsBeam = false
+            scene.text?.opacity = textWeight
             lastTextPose?.drawsBeam = false
             scene.beamExclusion = nativeBeamExclusion
             displays.forEach { $0.present(scene, showSnow: snowEnabled) }
@@ -519,8 +580,9 @@ final class SceneController {
         let textAnimating = locating == nil && activeText?.animating == true
         let lightAnimating = night && quiet.isEmpty && now < lightDeadline
             && (scene.tree != nil || scene.text?.style == .miniCompanion)
-        let settled = tree.isSettled(hovering: hovering && animateTree, pressed: treePressed && animateTree)
-        let busy = !field.particles.isEmpty || !field.pulses.isEmpty || !settled
+        let settled = tree.isSettled(hovering: hovering && animateTree, pressed: treePressed && animateTree,
+                                     charge: charge)
+        let busy = chargeLights.isPendingOrCharging || !field.particles.isEmpty || !field.pulses.isEmpty || !settled
             || treeOpacity != (treeTarget ? 1 : 0) || hover != (hovering ? 1 : 0)
             || (state.animates && (motion.velocity.length > 12 || (hovering && hoverAge < 0.65)))
             || textAnimating || lightAnimating || blending || locating != nil
@@ -614,6 +676,10 @@ final class SceneController {
 
     private func replacementDisplay(at position: Vector, locating: ShakeLocate.Snapshot?) -> DisplayOverlay? {
         guard policy.showsTextCursor, locating == nil, preferences.hidesCursor, visibility.canHide else { return nil }
+        return display(at: position)
+    }
+
+    private func display(at position: Vector) -> DisplayOverlay? {
         let point = CGPoint(x: position.x, y: position.y)
         return overlays.values.first { $0.frame.contains(point) && $0.window.isVisible }
     }
@@ -622,20 +688,16 @@ final class SceneController {
                               textDisplay: DisplayOverlay?) {
         let state = policy
         if state.showsTextCursor {
-            let beamReady = textDisplay?.submittedTextBeam == position
-            // Hold an existing replacement across a missed drawable, but never hide against a stale frame.
-            let continuing = visibility.isHiddenByUs
-                && (textDisplay?.submittedTextBeam != nil || textDisplay?.submittedTree != nil)
-            let canSeeCursor = beamReady || continuing
-            visibility.update(wantsHidden: canSeeCursor && locating == nil, time: now)
+            let beamReady = textDisplay?.submittedTextBeam != nil
+            let continuing = visibility.isHiddenByUs && textDisplay?.submittedTree != nil
+            visibility.update(wantsHidden: (beamReady || continuing) && locating == nil, time: now)
             return
         }
-        let tip = locating?.isPreview == false ? locating?.center ?? treePosition : treePosition
-        let treeReady = treeOpacity >= 0.76 && overlays.values.contains { $0.submittedTree == tip }
-        let outgoingBeamReady = visibility.isHiddenByUs && transition.isRunning(at: now)
-            && overlays.values.contains { $0.submittedTextBeam == position }
-        visibility.update(wantsHidden: state.wantsHiddenCursor && preferences.hidesCursor
-                          && (treeReady || outgoingBeamReady) && locating?.isPreview != true, time: now)
+        let activeDisplay = display(at: position)
+        let treeReady = activeDisplay?.submittedTree != nil
+        let continuing = visibility.isHiddenByUs && activeDisplay?.submittedTextBeam != nil
+        visibility.update(wantsHidden: state.showsTree && preferences.hidesCursor
+                          && (treeReady || continuing) && locating?.isPreview != true, time: now)
     }
 
     private func publishStatus() {

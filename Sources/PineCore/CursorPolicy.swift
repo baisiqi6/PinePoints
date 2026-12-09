@@ -59,19 +59,21 @@ public struct ScenePolicy: Equatable {
 
 public struct CursorOwnership {
     public enum Action: Equatable {
-        case hide, show
+        case hide, show, rehide
     }
 
     public private(set) var isHiddenByUs = false
+    private var lastHideTime = -Double.infinity
     public init() {}
 
-    public func action(wantsHidden: Bool, time _: Double) -> Action? {
-        guard wantsHidden != isHiddenByUs else { return nil }
-        // A successful show balances our hide. A ready replacement can take over again immediately.
-        return wantsHidden ? .hide : .show
+    public func action(wantsHidden: Bool, systemVisible: Bool = false, time: Double) -> Action? {
+        guard wantsHidden else { return isHiddenByUs ? .show : nil }
+        guard isHiddenByUs else { return .hide }
+        return systemVisible && time - lastHideTime > 0.25 ? .rehide : nil
     }
 
-    public mutating func complete(_ action: Action, time _: Double) {
-        isHiddenByUs = action == .hide
+    public mutating func complete(_ action: Action, time: Double) {
+        isHiddenByUs = action != .show
+        if isHiddenByUs { lastHideTime = time }
     }
 }
