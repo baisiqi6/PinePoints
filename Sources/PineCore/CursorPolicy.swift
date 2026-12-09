@@ -13,6 +13,39 @@ public enum CursorKind: Equatable {
     }
 }
 
+public struct CursorStability {
+    public static let edgeGrace = 0.06
+
+    private var lastManaged: CursorKind?
+    private var otherSince: Double?
+
+    public init() {}
+
+    public var isHoldingOther: Bool { otherSince != nil }
+
+    public mutating func resolve(_ raw: CursorKind, holdingAllowed: Bool, time: Double) -> CursorKind {
+        if raw != .other {
+            lastManaged = raw
+            otherSince = nil
+            return raw
+        }
+        guard holdingAllowed, let lastManaged else {
+            reset()
+            return .other
+        }
+        let start = otherSince ?? time
+        otherSince = start
+        if time - start < Self.edgeGrace { return lastManaged }
+        reset()
+        return .other
+    }
+
+    public mutating func reset() {
+        lastManaged = nil
+        otherSince = nil
+    }
+}
+
 public struct CursorSignature: Equatable {
     public let width: Double
     public let height: Double
@@ -66,18 +99,35 @@ public struct CursorOwnership {
         case hide, show, rehide
     }
 
+    public static let initialRehideDelay = 0.03
+    public static let repeatedRehideBackoff = 0.25
+
     public private(set) var isHiddenByUs = false
     private var lastHideTime = -Double.infinity
+    private var lastRehideTime = -Double.infinity
     public init() {}
 
     public func action(wantsHidden: Bool, systemVisible: Bool = false, time: Double) -> Action? {
         guard wantsHidden else { return isHiddenByUs ? .show : nil }
         guard isHiddenByUs else { return .hide }
-        return systemVisible && time - lastHideTime > 0.25 ? .rehide : nil
+        guard systemVisible, time - lastHideTime > Self.initialRehideDelay,
+              time - lastRehideTime > Self.repeatedRehideBackoff else { return nil }
+        return .rehide
     }
 
     public mutating func complete(_ action: Action, time: Double) {
-        isHiddenByUs = action != .show
-        if isHiddenByUs { lastHideTime = time }
+        switch action {
+        case .show:
+            isHiddenByUs = false
+            lastRehideTime = -.infinity
+        case .hide:
+            isHiddenByUs = true
+            lastHideTime = time
+            lastRehideTime = -.infinity
+        case .rehide:
+            isHiddenByUs = true
+            lastHideTime = time
+            lastRehideTime = time
+        }
     }
 }

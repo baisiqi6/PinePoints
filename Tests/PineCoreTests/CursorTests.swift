@@ -65,6 +65,59 @@ import PineCore
     }
 }
 
+@Test func cursorStabilityHoldsArrowUntilItReturns() {
+    var stability = CursorStability()
+    #expect(stability.resolve(.arrow, holdingAllowed: true, time: 0) == .arrow)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.125) == .arrow)
+    #expect(stability.isHoldingOther)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.184) == .arrow)
+    #expect(stability.resolve(.arrow, holdingAllowed: true, time: 0.184) == .arrow)
+    #expect(!stability.isHoldingOther)
+}
+
+@Test(arguments: [false, true]) func cursorStabilityHoldsTextInput(vertical: Bool) {
+    var stability = CursorStability()
+    let beam = CursorKind.textInput(vertical: vertical)
+    #expect(stability.resolve(beam, holdingAllowed: true, time: 0) == beam)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.125) == beam)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.184) == beam)
+    #expect(stability.isHoldingOther)
+}
+
+@Test func cursorStabilityYieldsAtGraceDeadline() {
+    var stability = CursorStability()
+    #expect(stability.resolve(.arrow, holdingAllowed: true, time: 0) == .arrow)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.125) == .arrow)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.184) == .arrow)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.185) == .other)
+    #expect(!stability.isHoldingOther)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.186) == .other)
+}
+
+@Test func cursorStabilityYieldsImmediatelyWhenHoldingBecomesDisallowed() {
+    var stability = CursorStability()
+    #expect(stability.resolve(.arrow, holdingAllowed: true, time: 0) == .arrow)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.125) == .arrow)
+    #expect(stability.isHoldingOther)
+    #expect(stability.resolve(.other, holdingAllowed: false, time: 0.125) == .other)
+    #expect(!stability.isHoldingOther)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.126) == .other)
+}
+
+@Test func cursorStabilityDoesNotHoldWithoutAManagedCursor() {
+    var stability = CursorStability()
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0) == .other)
+    #expect(!stability.isHoldingOther)
+    #expect(stability.resolve(.arrow, holdingAllowed: true, time: 0.125) == .arrow)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.15) == .arrow)
+    #expect(stability.isHoldingOther)
+
+    stability.reset()
+    #expect(!stability.isHoldingOther)
+    #expect(stability.resolve(.other, holdingAllowed: true, time: 0.16) == .other)
+    #expect(!stability.isHoldingOther)
+}
+
 @Test func visibilityBalancesSuccessfulChangesAndRehidesImmediately() {
     var ownership = CursorOwnership()
     #expect(ownership.action(wantsHidden: true, time: 1) == .hide)
@@ -82,19 +135,27 @@ import PineCore
     #expect(ownership.action(wantsHidden: true, time: 1.21) == .hide)
 }
 
-@Test func externalCursorVisibilityRehidesOnlyAfterDebounce() {
+@Test func externalCursorVisibilityRehidesAfterInitialDelayThenBacksOff() {
     var ownership = CursorOwnership()
-    ownership.complete(.hide, time: 1)
+    ownership.complete(.hide, time: 0)
 
-    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.24) == nil)
-    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.25) == nil)
-    #expect(ownership.action(wantsHidden: true, systemVisible: false, time: 1.50) == nil)
-    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.50) == .rehide)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 0.02) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 0.03) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: false, time: 0.03125) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 0.03125) == .rehide)
 
-    ownership.complete(.rehide, time: 1.50)
+    ownership.complete(.rehide, time: 0.03125)
     #expect(ownership.isHiddenByUs)
-    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.75) == nil)
-    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 1.76) == .rehide)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 0.10) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 0.28125) == nil)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 0.296875) == .rehide)
+    ownership.complete(.rehide, time: 0.296875)
+
+    #expect(ownership.action(wantsHidden: false, time: 0.30) == .show)
+    ownership.complete(.show, time: 0.30)
+    #expect(ownership.action(wantsHidden: true, time: 0.3125) == .hide)
+    ownership.complete(.hide, time: 0.3125)
+    #expect(ownership.action(wantsHidden: true, systemVisible: true, time: 0.34375) == .rehide)
 }
 
 @Test func releasingCursorOwnershipBypassesRehideDebounce() {

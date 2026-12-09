@@ -54,6 +54,7 @@ final class SceneController {
     private var stopped = false
 
     private var cursor = CursorKind.other
+    private var cursorStability = CursorStability()
     private var quiet: QuietReasons = []
     private var trackingMenu = false
     private var overDemoField = false
@@ -91,7 +92,6 @@ final class SceneController {
     private var lastMelt = 0.0
     private var lastMist = -Double.infinity
     private var nextEnvironment = 0.0
-    private var nextCursorCheck = 0.0
 
     private var usable: Bool { preferences.enabled && renderer != nil }
     private var policy: ScenePolicy {
@@ -123,6 +123,7 @@ final class SceneController {
         if !preferences.trail { field.resetTrail() }
         if preferences.textInputStyle == .none { lastTextPose = nil }
         if !preferences.enabled {
+            cursorStability.reset()
             chargeLights.cancel()
             field = ParticleField(seed: UInt64.random(in: .min ... .max))
             tree = TreeMotion()
@@ -144,7 +145,10 @@ final class SceneController {
 
     func menuTracking(_ open: Bool) {
         trackingMenu = open
-        if open { visibility.restore() }
+        if open {
+            cursorStability.reset()
+            visibility.restore()
+        }
         poll(CACurrentMediaTime(), redraw: true)
     }
 
@@ -175,6 +179,7 @@ final class SceneController {
     func stop() -> Bool {
         if !stopped {
             stopped = true
+            cursorStability.reset()
             chargeLights.cancel()
             frameTimer?.invalidate()
             pollTimer?.invalidate()
@@ -221,12 +226,15 @@ final class SceneController {
             dragged = false
             if !panel, !trackingMenu, policy.animates { field.pulse(at: position) }
             chargeLights.cancel()
-            if event.clickCount == 1, !panel, !trackingMenu {
+            let wasHoldingOther = cursorStability.isHoldingOther
+            let isChargeClick = event.clickCount == 1 && !panel && !trackingMenu
+            if isChargeClick || wasHoldingOther {
                 _ = readCursor(at: position, time: now)
-                if allowsCharge, shake.snapshot(at: now) == nil {
-                    chargeWindow = frontmostWindow()
-                    chargeLights.begin(at: position, time: min(now, event.timestamp))
-                }
+                if wasHoldingOther && !policy.wantsHiddenCursor { visibility.restore() }
+            }
+            if isChargeClick, allowsCharge, shake.snapshot(at: now) == nil {
+                chargeWindow = frontmostWindow()
+                chargeLights.begin(at: position, time: min(now, event.timestamp))
             }
         case .leftMouseDragged:
             dragged = true
@@ -320,6 +328,7 @@ final class SceneController {
                 let applicationOrSpaceChanged = name == NSWorkspace.didActivateApplicationNotification
                     || name == NSWorkspace.activeSpaceDidChangeNotification
                 if applicationOrSpaceChanged {
+                    self.cursorStability.reset()
                     self.chargeLights.cancel()
                 }
                 if applicationOrSpaceChanged || name == NSWorkspace.didWakeNotification
@@ -389,19 +398,20 @@ final class SceneController {
 
     private func readCursor(at position: Vector, time now: Double) -> Bool {
         let panel = isOverPanel(position)
-        let next: CursorKind
+        let raw: CursorKind
         if !usable || trackingMenu {
-            next = .other
+            raw = .other
         } else if panel, overDemoField {
             // SwiftUI's native text field owns the I-beam. Use its hover state before WindowServer catches up.
-            next = .textInput(vertical: false)
+            raw = .textInput(vertical: false)
         } else {
-            next = classifier.classify()
+            raw = classifier.classify()
         }
+        let holdingAllowed = usable && !trackingMenu && !panel && !pressed && visibility.isHiddenByUs
+        let next = cursorStability.resolve(raw, holdingAllowed: holdingAllowed, time: now)
         let changed = cursor != next || overPanel != panel
         cursor = next
         overPanel = panel
-        nextCursorCheck = now + 1.0 / 60
         if !allowsCharge { chargeLights.cancel() }
         let wantsReplaceTextCursor = policy.showsTextCursor && preferences.hidesCursor && visibility.canHide
         if (cursor.textOrientation != nil && !wantsReplaceTextCursor) || (panel && !overDemoField) || trackingMenu {
@@ -426,7 +436,7 @@ final class SceneController {
         let locator = shake.snapshot(at: now)
         let textDisplay = replacementDisplay(at: position, locating: locator)
         let needsTextHandoff = policy.showsTextCursor && ((textDisplay != nil) != visibility.isHiddenByUs)
-        if changed || (frameTimer == nil && (position != motion.position || hasSnow || needsTextHandoff)) {
+        if changed || (frameTimer == nil && (position != motion.position || hasSnow || needsTextHandoff || cursorStability.isHoldingOther)) {
             advance(now)
         } else if frameTimer == nil {
             updateCursor(now, position: position, locating: locator, textDisplay: textDisplay)
@@ -461,7 +471,7 @@ final class SceneController {
         let dt = min(max(now - lastFrame, 0.001), 1.0 / 15)
         lastFrame = now
         let position = mousePosition
-        if now >= nextCursorCheck { _ = readCursor(at: position, time: now) }
+        _ = readCursor(at: position, time: now)
         if (position - lastPointer).length > 0.75, now - lastPointerTime > 0.05 {
             textEffect.moved(at: now)
             lastPointer = position
@@ -586,7 +596,7 @@ final class SceneController {
             || treeOpacity != (treeTarget ? 1 : 0) || hover != (hovering ? 1 : 0)
             || (state.animates && (motion.velocity.length > 12 || (hovering && hoverAge < 0.65)))
             || textAnimating || lightAnimating || blending || locating != nil
-            || displays.contains(where: \.needsFrame)
+            || cursorStability.isHoldingOther || displays.contains(where: \.needsFrame)
         if busy {
             wakeFrames(at: now)
         } else {
