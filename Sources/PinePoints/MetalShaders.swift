@@ -21,6 +21,7 @@ enum MetalShaders {
         float2 point;
         float2 uv;
         float2 local;
+        float2 size [[flat]];
         float4 data [[flat]];
         float4 color [[flat]];
         uint kind [[flat]];
@@ -41,6 +42,7 @@ enum MetalShaders {
         out.point = point;
         out.uv = uv;
         out.local = local;
+        out.size = item.rect.zw;
         out.data = item.parameters;
         out.color = item.color;
         out.kind = uint(item.basis.z);
@@ -64,6 +66,15 @@ enum MetalShaders {
         return atlas.sample(filtering, in.data.xy + in.uv * in.data.zw) * half(in.color.a * (1.0 - fade));
     }
 
+    fragment half4 pixelSpriteFragment(Varying in [[stage_in]], constant Uniforms &uniforms [[buffer(0)]],
+                                       texture2d<half> atlas [[texture(0)]]) {
+        if (excluded(in.point, uniforms)) { discard_fragment(); }
+        constexpr sampler filtering(coord::normalized, address::clamp_to_edge, filter::nearest);
+        float2 uv = clamp(in.uv, float2(0.0005), float2(0.9995));
+        float fade = in.adornment * smoothstep(0.65, 0.88, in.uv.y);
+        return atlas.sample(filtering, in.data.xy + uv * in.data.zw) * half(in.color.a * (1.0 - fade));
+    }
+
     float band(float distance, float radius, float width, float aa) {
         return 1.0 - smoothstep(max(0.0, width - aa), width + aa, abs(distance - radius));
     }
@@ -73,9 +84,160 @@ enum MetalShaders {
         return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
     }
 
+    float2 pixelCenter(float2 point, float size) {
+        return (floor(point / size) + 0.5) * size;
+    }
+
+    float bayer4(int2 cell) {
+        constexpr float thresholds[16] = {
+             0,  8,  2, 10,
+            12,  4, 14,  6,
+             3, 11,  1,  9,
+            15,  7, 13,  5
+        };
+        return thresholds[(cell.y & 3) * 4 + (cell.x & 3)] / 16.0;
+    }
+
+    half4 pixelShape(Varying in, constant Uniforms &uniforms, const device float *snow, float px) {
+        float2 p = pixelCenter(in.local, px);
+        float4 d = in.data;
+        float3 rgb = in.color.rgb;
+        float coverage = 0.0;
+        const float aa = 0.08;
+        switch (in.kind) {
+        case 0: { // Gold outline with a cream inner ring.
+            float offset = abs(length(p) - d.x);
+            float width = max(d.y, px * 0.55);
+            bool core = offset < width + aa;
+            coverage = core ? 1.0 : (offset < width + px ? 0.34 : 0.0);
+            if (core) { rgb = float3(1.0, 0.96, 0.81); }
+            break;
+        }
+        case 1: { // Quantized taper and four levels of intensity along the beam.
+            float along = saturate(p.x / in.size.x + 0.5);
+            float taper = max(px * 0.5, mix(d.y, d.z, along));
+            float fade = pow(max(0.0, 1.0 - along), d.x);
+            coverage = abs(p.y) <= taper + 0.001 ? ceil(fade * 4.0) / 4.0 : 0.0;
+            break;
+        }
+        case 2: { // Three solid icy bands inside the globe.
+            p = pixelCenter(in.local, 2.0);
+            if (length(p) >= d.x) { break; }
+            if (p.y > d.x * 0.25) {
+                rgb = float3(0.59, 0.81, 0.93);
+                coverage = 0.10;
+            } else if (p.y > -d.x * 0.35) {
+                rgb = float3(0.33, 0.59, 0.75);
+                coverage = 0.15;
+            } else {
+                rgb = float3(0.10, 0.25, 0.40);
+                coverage = 0.22;
+            }
+            break;
+        }
+        case 3: { // Ordered dither softens the transition between the discrete light bands.
+            float2 screenPoint = pixelCenter(in.point, 3.0);
+            float distance = length(screenPoint - d.xy);
+            float bias = 0.96875 - bayer4(int2(floor(screenPoint / 3.0)));
+            float warm = 1.0 - smoothstep(d.z * 0.38, d.z, distance);
+            float dark = smoothstep(d.z * 0.50, d.z * 1.23, distance);
+            warm = floor(warm * 4.0 + bias) * 0.025 * d.w;
+            dark = floor(dark * 4.0 + bias) * 0.034;
+            return premultiplied(float3(1.0, 0.71, 0.36), warm * in.color.a)
+                + premultiplied(float3(0.015, 0.025, 0.06), dark * in.color.a);
+        }
+        case 4: { // Edge guide with four hard opacity bands.
+            float2 uv = saturate(pixelCenter(in.local, 2.0) / in.size + 0.5);
+            float falloff = pow(1.0 - uv.x, 2.5) * pow(1.0 - abs(2.0 * uv.y - 1.0), 1.2);
+            coverage = floor(falloff * 4.0 + 0.5) / 4.0;
+            break;
+        }
+        case 5: { // Sample the snow profile once per block and step its height.
+            float2 screenPoint = pixelCenter(in.point, 2.0);
+            int count = int(d.y);
+            if (count <= 0) { break; }
+            float x = clamp(screenPoint.x / uniforms.viewport.x * float(count), 0.0, float(count) - 0.0001);
+            int cell = int(x);
+            float middle = snow[cell];
+            if (middle <= 0.022) { break; }
+            float before = cell > 0 ? snow[cell - 1] : 0.0;
+            float after = cell + 1 < count ? snow[cell + 1] : 0.0;
+            float left = before > 0.022 ? (before + middle) * 0.5 : 0.0;
+            float right = after > 0.022 ? (after + middle) * 0.5 : 0.0;
+            float t = fract(x);
+            float height = mix(mix(left, middle, t), mix(middle, right, t), t);
+            if (height < 0.35) { break; }
+            height = ceil(height / 2.0) * 2.0;
+            float y = (floor((in.point.y - d.x) / 2.0) + 0.5) * 2.0;
+            if (y < 0.0 || y >= height) { break; }
+            rgb = y >= height - 2.0 ? float3(0.56, 0.78, 0.91) : float3(1.0);
+            coverage = 1.0;
+            break;
+        }
+        case 6: { // Seven-by-eight flame, rooted at the wick and bent by its lean.
+            float2 cells = float2(7.0, 8.0);
+            float2 uv = (floor(in.uv * cells) + 0.5) / cells;
+            float y = uv.y;
+            float sway = y * y * (d.x * 0.72 + sin(d.y * 7.7) * 0.22 + sin(d.y * 13.1 + 0.6) * 0.08);
+            float x = abs(uv.x * 2.0 - 1.0 - sway);
+            float width = mix(0.86, 0.12, y) * smoothstep(0.0, 0.24, y);
+            if (x > width) { break; }
+            coverage = 1.0;
+            rgb = float3(0.59, 0.19, 0.055);
+            if (x < width - 0.16) {
+                rgb = y < 0.57 && x < (1.0 - y) * 0.39
+                    ? float3(1.0, 0.96, 0.62) : float3(1.0, 0.44, 0.07);
+            }
+            break;
+        }
+        case 7: { // Eight-by-four fallback cap with an icy bottom row.
+            int2 cell = int2(floor(in.uv * float2(8.0, 4.0)));
+            int inset = cell.y == 3 ? 2 : (cell.y == 2 ? 1 : 0);
+            coverage = cell.x >= inset && cell.x < 8 - inset ? 1.0 : 0.0;
+            rgb = cell.y == 0 ? float3(0.39, 0.66, 0.80) : float3(1.0);
+            break;
+        }
+        case 8: { // Blocky halos, embers and smoke, with a center cell even on tiny quads.
+            float2 cells = max(float2(1.0), 2.0 * floor(in.size / (2.0 * px)) + 1.0);
+            float2 uv = (floor(in.uv * cells) + 0.5) / cells;
+            float radius = length(uv * 2.0 - 1.0);
+            float val = pow(max(0.0, 1.0 - radius), d.x);
+            coverage = floor(val * 3.0 + 0.35) / 3.0;
+            break;
+        }
+        case 9: { // Text beam fallback with binary edges and an opaque keyline.
+            p = pixelCenter(in.local, 1.0);
+            float s = d.z;
+            float halfHeight = d.y * 0.5;
+            float2 q = abs(p);
+            bool shaft = q.x <= d.x * 0.5 && q.y <= halfHeight;
+            bool serif = q.x <= 2.3 * s && abs(q.y - halfHeight + 0.7 * s) <= 0.75 * s;
+            bool cup = q.x <= 2.7 * s && abs(p.y + halfHeight - s) <= 0.85 * s;
+            bool end = d.w == 0.0 ? cup : serif;
+            coverage = shaft || end ? 1.0 : 0.0;
+            if (cup && d.w == 0.0) { rgb = float3(1.0, 0.65, 0.25); }
+            else if (q.x > 0.55 * s) { rgb *= 0.32; }
+            break;
+        }
+        case 10: { // One-block rim and the upper-left specular arc.
+            p = pixelCenter(in.local, 2.0);
+            float radius = length(p);
+            bool rim = radius >= d.x - 2.0 && radius < d.x + aa;
+            bool reflection = p.x < 0.0 && p.y > 0.0 && radius >= d.x - 7.0 && radius < d.x - 5.0;
+            coverage = reflection ? 0.49 : (rim ? 0.42 : 0.0);
+            rgb = reflection ? float3(1.0) : float3(0.64, 0.86, 0.98);
+            break;
+        }
+        }
+        return premultiplied(rgb, saturate(coverage * in.color.a));
+    }
+
     fragment half4 shapeFragment(Varying in [[stage_in]], constant Uniforms &uniforms [[buffer(0)]],
                                  const device float *snow [[buffer(1)]]) {
         if (excluded(in.point, uniforms)) { discard_fragment(); }
+        bool pixelated = uniforms.padding.x > 0.0;
+        float px = uniforms.padding.x;
+        if (pixelated) { return pixelShape(in, uniforms, snow, px); }
         float2 p = in.local;
         float4 d = in.data;
         float3 rgb = in.color.rgb;

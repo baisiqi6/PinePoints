@@ -40,6 +40,7 @@ struct Scene {
     var particles: [Particle] = []
     var pulses: [LightPulse] = []
     var isNight = false
+    var isPixel = false
     var time = 0.0
 }
 

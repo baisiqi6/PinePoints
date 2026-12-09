@@ -14,7 +14,7 @@ struct AtlasTile {
     let bounds: CGRect
     /// Bottom-left UV followed by the UV displacement to the top-right.
     let uv: SIMD4<Float>
-    let isGlass: Bool
+    let art: SpriteArt
 }
 
 private struct MetalAtlas {
@@ -23,12 +23,12 @@ private struct MetalAtlas {
 
     @MainActor
     init?(device: MTLDevice, art: TreeArtRenderer) {
-        let variants = [2.0, 3.0].map { density -> [Sprite?] in
-            let source = art.atlas(scale: density)
-            return [source.day, source.night] + source.beams + [source.fallbackStar,
+        let variants = [art.atlas(scale: 2), art.atlas(scale: 3), art.pixelAtlas()].map { source -> [Sprite?] in
+            [source.day, source.night] + source.beams + [source.fallbackStar,
                     source.sparkle, source.comet, source.mist] + source.flakes.map(Optional.some)
         }
         let size = 1024
+        let gutter = 2
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba8Unorm, width: size, height: size, mipmapped: false
         )
@@ -40,8 +40,8 @@ private struct MetalAtlas {
         var pixels = [UInt8](repeating: 0, count: size * size * 4)
         var packed: [ObjectIdentifier: AtlasTile] = [:]
         var allTiles: [[AtlasTile?]] = []
-        var x = 1
-        var y = 1
+        var x = gutter
+        var y = gutter
         var rowHeight = 0
         for sprites in variants {
             var tiles: [AtlasTile?] = []
@@ -56,14 +56,15 @@ private struct MetalAtlas {
                     tiles.append(tile)
                     continue
                 }
-                if x + image.width + 1 > size {
-                    x = 1
-                    y += rowHeight + 2
+                if x + image.width + gutter > size {
+                    x = gutter
+                    y += rowHeight + gutter
                     rowHeight = 0
                 }
-                guard x + image.width + 1 <= size, y + image.height + 1 <= size,
+                guard x + image.width + gutter <= size, y + image.height + gutter <= size,
                       let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
-                      image.bitsPerPixel == 32 else { return nil }
+                      image.bitsPerPixel == 32, CFDataGetLength(data) >= image.bytesPerRow * image.height
+                else { return nil }
                 pixels.withUnsafeMutableBufferPointer { destination in
                     for row in 0..<image.height {
                         let offset = ((y + row) * size + x) * 4
@@ -75,11 +76,11 @@ private struct MetalAtlas {
                     bounds: sprite.bounds,
                     uv: SIMD4(Float(x) / Float(size), Float(y + image.height) / Float(size),
                               Float(image.width) / Float(size), -Float(image.height) / Float(size)),
-                    isGlass: sprite.isGlass
+                    art: sprite.art
                 )
                 packed[id] = tile
                 tiles.append(tile)
-                x += image.width + 2
+                x += image.width + gutter
                 rowHeight = max(rowHeight, image.height)
             }
             allTiles.append(tiles)
@@ -103,7 +104,7 @@ struct MetalInstance: Equatable {
 
 private struct FrameUniforms: Equatable {
     let viewport: SIMD2<Float>
-    let padding = SIMD2<Float>.zero
+    let padding: SIMD2<Float> // x is the procedural pixel size in points.
     let exclusion: SIMD4<Float>
 }
 
@@ -114,6 +115,7 @@ final class MetalRenderer {
     let device: MTLDevice
     fileprivate let queue: MTLCommandQueue
     fileprivate let sprites: MTLRenderPipelineState
+    fileprivate let pixelSprites: MTLRenderPipelineState
     fileprivate let backShapes: MTLRenderPipelineState
     fileprivate let additiveShapes: MTLRenderPipelineState
     fileprivate let frontShapes: MTLRenderPipelineState
@@ -121,6 +123,7 @@ final class MetalRenderer {
     private(set) var atlasVersion = 0
 
     init?(art: TreeArtRenderer) {
+        assert(MemoryLayout<FrameUniforms>.stride == 32)
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
             Self.log.error("Metal device or command queue unavailable")
             return nil
@@ -129,6 +132,7 @@ final class MetalRenderer {
             let library = try device.makeLibrary(source: MetalShaders.source, options: nil)
             guard let atlas = MetalAtlas(device: device, art: art) else { return nil }
             sprites = try Self.pipeline(device, library, fragment: "spriteFragment")
+            pixelSprites = try Self.pipeline(device, library, fragment: "pixelSpriteFragment")
             backShapes = try Self.pipeline(device, library, fragment: "shapeFragment")
             additiveShapes = try Self.pipeline(device, library, fragment: "shapeFragment", additive: true)
             frontShapes = backShapes
@@ -149,7 +153,9 @@ final class MetalRenderer {
 
     fileprivate var texture: MTLTexture { atlas.texture }
 
-    fileprivate func tiles(for scale: CGFloat) -> [AtlasTile?] { atlas.tiles[scale > 2 ? 1 : 0] }
+    func tiles(for scale: CGFloat, isPixel: Bool) -> [AtlasTile?] {
+        atlas.tiles[isPixel ? 2 : (scale > 2 ? 1 : 0)]
+    }
 
     private static func pipeline(_ device: MTLDevice, _ library: MTLLibrary,
                                  fragment: String, additive: Bool = false) throws -> MTLRenderPipelineState {
@@ -258,6 +264,7 @@ final class MetalOverlayView: NSView {
         let exclusion = scene.beamExclusion?.intersection(screenFrame) ?? .null
         let uniforms = FrameUniforms(
             viewport: SIMD2(Float(screenFrame.width), Float(screenFrame.height)),
+            padding: SIMD2(scene.isPixel ? 1.5 : 0, 0),
             exclusion: exclusion.isEmpty ? SIMD4(0, 0, -1, -1) : SIMD4(
                 Float(exclusion.minX - screenFrame.minX), Float(exclusion.minY - screenFrame.minY),
                 Float(exclusion.maxX - screenFrame.minX), Float(exclusion.maxY - screenFrame.minY)
@@ -273,7 +280,7 @@ final class MetalOverlayView: NSView {
             snowSamples.removeAll(keepingCapacity: true)
             snowRevision += 1
         }
-        painter.prepare(scene, tiles: renderer.tiles(for: backingScale), snow: snow, ground: ground)
+        painter.prepare(scene, tiles: renderer.tiles(for: backingScale, isPixel: scene.isPixel), snow: snow, ground: ground)
         // An untouched layer is already transparent. Once cleared, it has no work to submit.
         if painter.draws.isEmpty && !hasContent {
             retryCount = 0
@@ -313,7 +320,8 @@ final class MetalOverlayView: NSView {
         encoder.setFragmentBuffer(buffers.snow, offset: 0, index: 1)
         encoder.setFragmentTexture(renderer.texture, index: 0)
         // Submit all three layers in one encoder. The front layer adds light, then lays glass over it.
-        let pipelines = [renderer.backShapes, renderer.sprites, renderer.additiveShapes, renderer.frontShapes]
+        let spritePipeline = scene.isPixel ? renderer.pixelSprites : renderer.sprites
+        let pipelines = [renderer.backShapes, spritePipeline, renderer.additiveShapes, renderer.frontShapes]
         var offset = 0
         for (pipeline, batch) in zip(pipelines, batches) where !batch.isEmpty {
             encoder.setRenderPipelineState(pipeline)

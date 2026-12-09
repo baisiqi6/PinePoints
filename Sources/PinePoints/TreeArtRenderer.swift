@@ -3,16 +3,20 @@ import CoreGraphics
 import ImageIO
 import PineCore
 
+enum SpriteArt: Equatable {
+    case procedural, glass, pixel
+}
+
 @MainActor
 struct Sprite {
     let image: CGImage
     let bounds: CGRect
-    let isGlass: Bool
+    let art: SpriteArt
 
-    init(image: CGImage, bounds: CGRect, isGlass: Bool = false) {
+    init(image: CGImage, bounds: CGRect, art: SpriteArt = .procedural) {
         self.image = image
         self.bounds = bounds
-        self.isGlass = isGlass
+        self.art = art
     }
 }
 
@@ -20,7 +24,9 @@ struct Sprite {
 final class TreeArtRenderer {
     static let treeHeight = 42.0
     static let glassStarCenter = Vector(x: 0.0371, y: -0.0992) * treeHeight
+    static let pixelStarCenter = Vector(x: 0.0, y: -0.0938) * treeHeight
     static let fallbackStarCenter = Vector(x: 0, y: -4.6)
+    private static let pixelTip = 3.5 / 23.0
 
     struct Atlas {
         let day: Sprite
@@ -36,13 +42,21 @@ final class TreeArtRenderer {
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private var sparkleColor = CGColor(red: 1, green: 0.78, blue: 0.50, alpha: 1)
 
-    private lazy var dayTree = loadGlass("tree_day", height: Self.treeHeight, tree: true)
-    private lazy var nightTree = loadGlass("tree_night", height: Self.treeHeight, tree: true)
+    private lazy var dayTree = loadSprite("tree_day", height: Self.treeHeight, tipFraction: 16.0 / 179.0, art: .glass)
+    private lazy var nightTree = loadSprite("tree_night", height: Self.treeHeight, tipFraction: 16.0 / 179.0, art: .glass)
     private lazy var beams = [
-        loadGlass("beam_candle", height: 25),
-        loadGlass("beam_star", height: 26),
-        loadGlass("beam_snow", height: 24),
-        loadGlass("beam_pine", height: 24),
+        loadSprite("beam_candle", height: 25, art: .glass),
+        loadSprite("beam_star", height: 26, art: .glass),
+        loadSprite("beam_snow", height: 24, art: .glass),
+        loadSprite("beam_pine", height: 24, art: .glass),
+    ]
+    private lazy var pixelDayTree = loadSprite("pixel_tree_day", height: Self.treeHeight, tipFraction: Self.pixelTip, art: .pixel)
+    private lazy var pixelNightTree = loadSprite("pixel_tree_night", height: Self.treeHeight, tipFraction: Self.pixelTip, art: .pixel)
+    private lazy var pixelBeams = [
+        loadSprite("pixel_beam_candle", height: 25, art: .pixel),
+        loadSprite("pixel_beam_star", height: 26, art: .pixel),
+        loadSprite("pixel_beam_snow", height: 24, art: .pixel),
+        loadSprite("pixel_beam_pine", height: 24, art: .pixel),
     ]
 
     init() {
@@ -96,7 +110,132 @@ final class TreeArtRenderer {
                      flakes: flakes, sparkle: sparkle, comet: comet, mist: mist)
     }
 
-    private func loadGlass(_ name: String, height: Double, tree: Bool = false) -> Sprite? {
+    func pixelAtlas() -> Atlas {
+        let crystalBounds = CGRect(x: -8, y: -8, width: 16, height: 16)
+        let lightBounds = CGRect(x: -7, y: -7, width: 14, height: 14)
+        let white = color(1, 1, 1)
+        let iceOutline = color(30.0 / 255, 84.0 / 255, 118.0 / 255)
+        let cream = color(1, 0.98, 0.83)
+        let gold = color(1, 0.73, 0.26)
+        let amber = color(0.63, 0.29, 0.07)
+        let frost = color(0.60, 0.81, 0.92)
+
+        let flakes = (0..<14).map { variant in
+            let reach = 3 + variant / 7
+            func core(_ x: Int, _ y: Int) -> Bool {
+                let hi = max(abs(x), abs(y))
+                let lo = min(abs(x), abs(y))
+                guard hi <= reach else { return false }
+                switch variant % 7 {
+                case 0: return lo == 0 // Cross
+                case 1: return hi == lo // Diagonal X
+                case 2: return hi + lo == reach || hi == 0 // Diamond crystal
+                case 3: return hi == reach && lo < reach || hi == reach - 1 && lo == hi // Frost ring
+                case 4: return lo == 0 || lo == 1 && hi == reach - 1 // Forked snowflake
+                case 5: return lo == 0 || hi == lo && hi < reach // Eight-point star
+                default: return hi + lo == reach || lo == 0 && hi <= 1 // Cored diamond
+                }
+            }
+            return makePixelSprite(width: 11, height: 11, bounds: crystalBounds) { column, row in
+                let x = column - 5, y = row - 5
+                if core(x, y) { return white }
+                return core(x - 1, y) || core(x + 1, y) || core(x, y - 1) || core(x, y + 1) ? iceOutline : nil
+            }
+        }
+        let sparkle = makePixelSprite(width: 9, height: 9, bounds: lightBounds) { x, y in
+            let dx = abs(x - 4), dy = abs(y - 4)
+            if dx + dy <= 1 { return cream }
+            if min(dx, dy) == 0 || dx == 1 && dy == 1 { return sparkleColor }
+            return nil
+        }
+        let comet = makePixelSprite(width: 7, height: 7, bounds: lightBounds) { x, y in
+            switch abs(x - 3) + abs(y - 3) {
+            case 0...1: return cream
+            case 2: return gold
+            case 3: return amber
+            default: return nil
+            }
+        }
+        let mist = makePixelSprite(width: 9, height: 9, bounds: crystalBounds) { x, y in
+            let dx = abs(x - 4), dy = abs(y - 4)
+            guard dx <= 4, dy <= 3, dx + dy <= 6 else { return nil }
+            if dx + dy <= 3 { return (x + y).isMultiple(of: 3) ? frost : white }
+            return (x + y).isMultiple(of: 2) ? frost : nil
+        }
+        let fallbackStar: Sprite?
+        if pixelBeams[1] == nil {
+            let rows = ["....g....", "....c....", "...gcg...", "gggcccggg", "agcccccga",
+                        ".agcccga.", "..gcccg..", "..ga.ag..", ".ga...ag."].map(Array.init)
+            fallbackStar = makePixelSprite(width: 9, height: 9, bounds: CGRect(x: -5, y: -5, width: 10, height: 10)) { x, y in
+                switch rows[y][x] {
+                case "c": cream
+                case "g": gold
+                case "a": amber
+                default: nil
+                }
+            }
+        } else {
+            fallbackStar = nil
+        }
+        return Atlas(day: pixelDayTree ?? makePixelTree(night: false),
+                     night: pixelNightTree ?? makePixelTree(night: true),
+                     beams: pixelBeams, fallbackStar: fallbackStar,
+                     flakes: flakes, sparkle: sparkle, comet: comet, mist: mist)
+    }
+
+    private func makePixelTree(night: Bool) -> Sprite {
+        let height = Self.treeHeight
+        let width = height * 23 / 32
+        let bounds = CGRect(x: -width * Self.pixelTip, y: -height, width: width, height: height)
+        let keyline = color(0.04, 0.20, 0.17)
+        let leaves = night ? color(0.10, 0.36, 0.28) : color(0.14, 0.52, 0.35)
+        let highlight = night ? color(0.22, 0.52, 0.37) : color(0.32, 0.71, 0.48)
+        let snow = color(0.83, 0.95, 1)
+        let gold = color(1, 0.75, 0.26)
+        let cream = color(1, 0.98, 0.83)
+        let red = color(1, 0.29, 0.36)
+        let blue = color(0.45, 0.88, 1)
+        let trunk = color(0.52, 0.28, 0.14)
+        let star = ["...g...", "..gcg..", "gggcggg", ".gcccg.", "..gcg..", "..g.g..", ".g...g."].map(Array.init)
+        let tiers = [(top: 5, base: 15, center: 7, half: 6),
+                     (top: 9, base: 22, center: 9, half: 8),
+                     (top: 13, base: 29, center: 12, half: 10)]
+        let jewels = [(7, 9, gold), (6, 13, red), (11, 13, blue), (13, 17, gold),
+                      (7, 18, blue), (17, 22, red), (12, 23, blue), (7, 25, gold)]
+        return makePixelSprite(width: 23, height: 32, bounds: bounds) { x, y in
+            if y < star.count, x < star[y].count {
+                if star[y][x] == "c" { return cream }
+                if star[y][x] == "g" { return gold }
+            }
+            for tier in tiers where y >= tier.top && y <= tier.base {
+                let spread = (y - tier.top) * tier.half / (tier.base - tier.top)
+                let side = x - tier.center
+                guard abs(side) <= spread else { continue }
+                if let jewel = jewels.first(where: { $0.0 == x && $0.1 == y }) { return jewel.2 }
+                if y == tier.base || abs(side) == spread { return keyline }
+                if y == tier.base - 1, abs(side) >= 2 { return snow }
+                return side < 0 ? highlight : leaves
+            }
+            if y >= 27, (11...14).contains(x) { return x == 14 ? keyline : trunk }
+            return nil
+        }
+    }
+
+    private func makePixelSprite(width: Int, height: Int, bounds: CGRect, pixel: (Int, Int) -> CGColor?) -> Sprite {
+        let c = rgbaContext(width: width, height: height)!
+        c.setAllowsAntialiasing(false)
+        c.interpolationQuality = .none
+        for y in 0..<height {
+            for x in 0..<width {
+                guard let tint = pixel(x, y) else { continue }
+                c.setFillColor(tint)
+                c.fill(CGRect(x: x, y: height - 1 - y, width: 1, height: 1))
+            }
+        }
+        return Sprite(image: c.makeImage()!, bounds: bounds)
+    }
+
+    private func loadSprite(_ name: String, height: Double, tipFraction: Double? = nil, art: SpriteArt) -> Sprite? {
         let relativePath = "Sprites/\(name).png"
         let project = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let candidates = [Bundle.main.resourceURL?.appendingPathComponent(relativePath),
@@ -105,14 +244,14 @@ final class TreeArtRenderer {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
             let width = height * Double(image.width) / Double(image.height)
-            let bounds = tree
-                ? CGRect(x: -width * 16 / 179, y: -height, width: width, height: height)
-                : CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
+            let bounds = CGRect(x: -width * (tipFraction ?? 0.5), y: tipFraction == nil ? -height / 2 : -height,
+                                width: width, height: height)
             // Decode at the source size. The atlas reads the bytes in RGBA order.
             guard let context = rgbaContext(width: image.width, height: image.height) else { continue }
+            if art == .pixel { context.interpolationQuality = .none }
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
             guard let decoded = context.makeImage() else { continue }
-            return Sprite(image: decoded, bounds: bounds, isGlass: true)
+            return Sprite(image: decoded, bounds: bounds, art: art)
         }
         return nil
     }

@@ -1,5 +1,9 @@
 import Foundation
 
+public enum VisualStyle: String, CaseIterable, Sendable {
+    case glass, pixel
+}
+
 public enum CursorKind: Equatable {
     case arrow, pointingHand, textInput(vertical: Bool), other
 

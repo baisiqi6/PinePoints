@@ -41,6 +41,17 @@ struct ScenePainter {
         (Vector(x: 0.135, y: -0.805), SIMD3(1, 0.74, 0.24)),
     ]
     private static let jewelChargeOrder = jewels.indices.sorted { jewels[$0].0.y < jewels[$1].0.y }
+    private static let pixelJewels: [(Vector, SIMD3<Float>)] = [
+        (Vector(x: 0.1094, y: -0.2969), SIMD3(1, 0.74, 0.24)),
+        (Vector(x: 0.0781, y: -0.4219), SIMD3(1, 0.28, 0.36)),
+        (Vector(x: 0.2344, y: -0.4219), SIMD3(0.45, 0.88, 1)),
+        (Vector(x: 0.2969, y: -0.5469), SIMD3(1, 0.74, 0.24)),
+        (Vector(x: 0.1094, y: -0.5781), SIMD3(0.45, 0.88, 1)),
+        (Vector(x: 0.4219, y: -0.7031), SIMD3(1, 0.28, 0.36)),
+        (Vector(x: 0.2656, y: -0.7344), SIMD3(0.45, 0.88, 1)),
+        (Vector(x: 0.1094, y: -0.7969), SIMD3(1, 0.74, 0.24)),
+    ]
+    private static let pixelJewelChargeOrder = pixelJewels.indices.sorted { pixelJewels[$0].0.y < pixelJewels[$1].0.y }
 
     let frame: CGRect
     let backingScale: CGFloat
@@ -121,11 +132,13 @@ struct ScenePainter {
         let id: AtlasSprite = lit ? .nightTree : .dayTree
         sprite(id, at: tree.position, scale: tree.scale, squeeze: tree.squash,
                angle: tree.angle, alpha: tree.opacity)
-        if tiles[id.rawValue]?.isGlass == true {
+        if let art = tiles[id.rawValue]?.art, art != .procedural {
+            let jewels = art == .pixel ? Self.pixelJewels : Self.jewels
             if tree.charge > 0 {
-                drawChargeJewels(tree)
+                let order = art == .pixel ? Self.pixelJewelChargeOrder : Self.jewelChargeOrder
+                drawChargeJewels(tree, jewels: jewels, order: order)
             } else {
-                for (index, (position, color)) in Self.jewels.enumerated() {
+                for (index, (position, color)) in jewels.enumerated() {
                     let intensity = lit ? 0.7 + 0.3 * sin(1.3 * time + Double(index) * 2.399963) : 0.22
                     glow(at: tree.point(position * TreeArtRenderer.treeHeight), width: 6.0 * tree.scale,
                          height: 6.0 * tree.scale * tree.squash, angle: tree.angle,
@@ -141,10 +154,10 @@ struct ScenePainter {
         if tree.charge > 0 { drawChargeStar(tree, center: star) }
     }
 
-    private mutating func drawChargeJewels(_ tree: TreePose) {
+    private mutating func drawChargeJewels(_ tree: TreePose, jewels: [(Vector, SIMD3<Float>)], order: [Int]) {
         let step = tree.charge * 8 - Double(tree.litCount - 1)
-        for (rank, index) in Self.jewelChargeOrder.enumerated() {
-            let (position, color) = Self.jewels[index]
+        for (rank, index) in order.enumerated() {
+            let (position, color) = jewels[index]
             let lit = rank < tree.litCount
             let pulse = rank == tree.litCount - 1 ? 0.18 * sin(.pi * step) : 0
             let width = (lit ? 9 * (1 + pulse) : 5) * tree.scale
@@ -179,7 +192,11 @@ struct ScenePainter {
 
     private func starOffset(lit: Bool) -> Vector {
         let id: AtlasSprite = lit ? .nightTree : .dayTree
-        return tiles[id.rawValue]?.isGlass == true ? TreeArtRenderer.glassStarCenter : TreeArtRenderer.fallbackStarCenter
+        return switch tiles[id.rawValue]?.art {
+        case .glass: TreeArtRenderer.glassStarCenter
+        case .pixel: TreeArtRenderer.pixelStarCenter
+        case .procedural, nil: TreeArtRenderer.fallbackStarCenter
+        }
     }
 
     private mutating func draw(_ text: TextPose, night: Bool, lightTime: Double) {
@@ -192,21 +209,23 @@ struct ScenePainter {
         let angle = (state.vertical ? -Double.pi / 2 : 0) + text.angle
         let axis = Vector(x: 0, y: 1).rotated(by: angle)
         let clearance = state.vertical ? text.clearance.halfWidth : text.clearance.halfHeight
-        let (id, tipHeight, beamWidth, trim, color): (AtlasSprite, Double, Double, Float, SIMD3<Float>)
+        let (id, glassTip, pixelTip, beamWidth, trim, color): (AtlasSprite, Double, Double, Double, Float, SIMD3<Float>)
         switch text.style {
-        case .candle: (id, tipHeight, beamWidth, trim, color) = (.candle, 0.47, 2.4, 0, SIMD3(1, 0.90, 0.70))
-        case .starPin: (id, tipHeight, beamWidth, trim, color) = (.star, 0.39, 1.8, 1, SIMD3(1, 0.81, 0.43))
-        case .snowCap: (id, tipHeight, beamWidth, trim, color) = (.snow, 0.46, 2.0, 2, SIMD3(0.65, 0.91, 1))
-        case .miniCompanion: (id, tipHeight, beamWidth, trim, color) = (.pine, 0, 1.8, 3, SIMD3(0.34, 0.78, 0.56))
+        case .candle: (id, glassTip, pixelTip, beamWidth, trim, color) = (.candle, 0.47, 0.46, 2.4, 0, SIMD3(1, 0.90, 0.70))
+        case .starPin: (id, glassTip, pixelTip, beamWidth, trim, color) = (.star, 0.39, 0.35, 1.8, 1, SIMD3(1, 0.81, 0.43))
+        case .snowCap: (id, glassTip, pixelTip, beamWidth, trim, color) = (.snow, 0.46, 0.44, 2.0, 2, SIMD3(0.65, 0.91, 1))
+        case .miniCompanion: (id, glassTip, pixelTip, beamWidth, trim, color) = (.pine, 0, 0, 1.8, 3, SIMD3(0.34, 0.78, 0.56))
         case .none: return
         }
-        let glass = tiles[id.rawValue]
+        let tile = tiles[id.rawValue]
+        let pixel = tile?.art == .pixel
+        let tipHeight = pixel ? pixelTip : glassTip
         let length = (text.style == .candle ? 20.0 : 19.0) * s
-        let artTip = glass.map { $0.bounds.height * tipHeight * s } ?? (length * 0.5 - 0.40 * s)
+        let artTip = tile.map { $0.bounds.height * tipHeight * s } ?? (length * 0.5 - 0.40 * s)
         let tip = cursor + axis * (text.drawsBeam ? artTip : clearance + 1.4 * s)
 
         if text.drawsBeam {
-            if glass != nil {
+            if tile != nil {
                 let fade = text.style == .starPin || text.style == .snowCap
                     ? (1 - state.opacity) * 0.60 + 0.58 * retreat : 0
                 sprite(id, at: cursor, scale: s, angle: angle, alpha: text.opacity, adornmentFade: fade)
@@ -234,14 +253,14 @@ struct ScenePainter {
             drawCandle(text, at: tip, night: night, opacity: opacity, tap: tap)
 
         case .starPin:
-            let point = text.drawsBeam && glass != nil ? tip : tip + axis * (3.6 * s)
+            let point = text.drawsBeam && tile != nil ? tip : tip + axis * (3.6 * s)
             let starAlpha = opacity * (1 - retreat * 0.74)
-            if glass == nil {
+            if tile == nil {
                 sprite(.fallbackStar, at: point, scale: (0.85 + 0.09 * tap) * s,
                        angle: angle + tap * 0.22, alpha: starAlpha)
             } else if !text.drawsBeam {
                 sprite(.star, at: point - axis * artTip, scale: s, angle: angle,
-                       alpha: starAlpha, crop: 0.79...1)
+                       alpha: starAlpha, crop: (pixel ? 0.65 : 0.79)...1)
             }
             let breath = 0.78 + 0.22 * sin(state.animationTime * 2.1)
             glow(at: point, width: 13 * s, height: 13 * s, color: gold,
@@ -258,8 +277,8 @@ struct ScenePainter {
             }
 
         case .snowCap:
-            let top = glass == nil || !text.drawsBeam ? tip + axis * (0.70 * s) : tip
-            if glass == nil {
+            let top = tile == nil || !text.drawsBeam ? tip + axis * (0.70 * s) : tip
+            if tile == nil {
                 let extraLayers = Int(min(2, state.snowAge / 5))
                 for index in 0...extraLayers {
                     let lift = Double(index)
@@ -269,7 +288,7 @@ struct ScenePainter {
                 }
             } else if !text.drawsBeam {
                 sprite(.snow, at: top - axis * artTip, scale: s, angle: angle,
-                       alpha: opacity * (1 - retreat * 0.32), crop: 0.85...1)
+                       alpha: opacity * (1 - retreat * 0.32), crop: (pixel ? 0.79 : 0.85)...1)
             }
             drawCapSnow(state, at: top, scale: s, opacity: opacity)
 

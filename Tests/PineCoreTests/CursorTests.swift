@@ -1,6 +1,15 @@
 import Testing
 import PineCore
 
+@Test func visualStylesUseStablePreferenceValues() {
+    #expect(VisualStyle.allCases == [.glass, .pixel])
+    #expect(VisualStyle.glass.rawValue == "glass")
+    #expect(VisualStyle.pixel.rawValue == "pixel")
+    #expect(VisualStyle(rawValue: "glass") == .glass)
+    #expect(VisualStyle(rawValue: "pixel") == .pixel)
+    #expect(VisualStyle(rawValue: "unknown") == nil)
+}
+
 @Test func classifiesBothTextOrientationsAndUnknownGeometry() {
     let arrow = CursorSignature(width: 20, height: 24, hotX: 1, hotY: 1)
     let hand = CursorSignature(width: 20, height: 24, hotX: 5, hotY: 1)

@@ -525,7 +525,7 @@ final class SceneController {
         advanceParticles(dt: dt, now: now, snow: snowEnabled, from: start, to: position,
                          sweep: state.animates, displays: displays, vortex: vortex)
 
-        var scene = Scene(isNight: night, time: lightTime)
+        var scene = Scene(isNight: night, isPixel: preferences.visualStyle == .pixel, time: lightTime)
         var nativeBeamExclusion: CGRect?
         if !state.wantsHiddenCursor || (state.showsTextCursor && textDisplay == nil) { visibility.restore() }
         if usable {

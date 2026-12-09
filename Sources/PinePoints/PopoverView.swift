@@ -85,6 +85,7 @@ struct PopoverView: View {
             .toggleStyle(.checkbox)
             .controlSize(.mini)
             .font(.system(size: 11))
+            segmented("画面风格", selection: setting($preferences.visualStyle), choices: VisualStyle.allCases, title: \.title)
             segmented("指针大小", selection: setting($preferences.size), choices: PointerSize.allCases, title: \.title)
             segmented("灯光外观", selection: setting($preferences.appearance),
                       choices: AppearanceMode.allCases, title: \.title)
@@ -200,7 +201,7 @@ struct PopoverView: View {
 
     private var footer: some View {
         HStack {
-            Text("v0.3.1 · ⌃⌥P 唤出").monospacedDigit().foregroundStyle(.secondary)
+            Text("v0.4.0 · ⌃⌥P 唤出").monospacedDigit().foregroundStyle(.secondary)
             Spacer()
             Button("退出并恢复指针 (⌘Q)", action: onQuit)
                 .buttonStyle(.plain)
