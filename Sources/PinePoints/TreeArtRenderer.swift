@@ -21,10 +21,13 @@ final class TreeArtRenderer {
     static let treeHeight = 42.0
     static let glassStarCenter = Vector(x: 0.0371, y: -0.0992) * treeHeight
     static let fallbackStarCenter = Vector(x: 0, y: -4.6)
+    static let snowmanHeight = 28.0 / PointerSize.small.scale
+    static let snowmanPomCenter = Vector(x: 0, y: -7.5 / 112) * snowmanHeight
 
     struct Atlas {
         let day: Sprite
         let night: Sprite
+        let snowman: Sprite?
         let beams: [Sprite?]
         let fallbackStar: Sprite?
         let flakes: [Sprite]
@@ -38,6 +41,8 @@ final class TreeArtRenderer {
 
     private lazy var dayTree = loadGlass("tree_day", height: Self.treeHeight, tree: true)
     private lazy var nightTree = loadGlass("tree_night", height: Self.treeHeight, tree: true)
+    private lazy var snowman = loadSprite("snowman_ink", height: Self.snowmanHeight,
+                                         hotspotX: 46.5 / 92, isGlass: false)
     private lazy var beams = [
         loadGlass("beam_candle", height: 25),
         loadGlass("beam_star", height: 26),
@@ -92,11 +97,15 @@ final class TreeArtRenderer {
             : nil
         return Atlas(day: dayTree ?? makeTree(density: density, night: false),
                      night: nightTree ?? makeTree(density: density, night: true),
-                     beams: beams, fallbackStar: fallbackStar,
+                     snowman: snowman, beams: beams, fallbackStar: fallbackStar,
                      flakes: flakes, sparkle: sparkle, comet: comet, mist: mist)
     }
 
     private func loadGlass(_ name: String, height: Double, tree: Bool = false) -> Sprite? {
+        loadSprite(name, height: height, hotspotX: tree ? 16.0 / 179 : nil, isGlass: true)
+    }
+
+    private func loadSprite(_ name: String, height: Double, hotspotX: Double?, isGlass: Bool) -> Sprite? {
         let relativePath = "Sprites/\(name).png"
         let project = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let candidates = [Bundle.main.resourceURL?.appendingPathComponent(relativePath),
@@ -105,14 +114,13 @@ final class TreeArtRenderer {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { continue }
             let width = height * Double(image.width) / Double(image.height)
-            let bounds = tree
-                ? CGRect(x: -width * 16 / 179, y: -height, width: width, height: height)
-                : CGRect(x: -width / 2, y: -height / 2, width: width, height: height)
+            let bounds = CGRect(x: -width * (hotspotX ?? 0.5), y: hotspotX == nil ? -height / 2 : -height,
+                                width: width, height: height)
             // Decode at the source size. The atlas reads the bytes in RGBA order.
             guard let context = rgbaContext(width: image.width, height: image.height) else { continue }
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
             guard let decoded = context.makeImage() else { continue }
-            return Sprite(image: decoded, bounds: bounds, isGlass: true)
+            return Sprite(image: decoded, bounds: bounds, isGlass: isGlass)
         }
         return nil
     }

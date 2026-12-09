@@ -5,7 +5,7 @@ import QuartzCore
 import PineCore
 
 enum AtlasSprite: Int {
-    case dayTree, nightTree
+    case dayTree, nightTree, snowman
     case candle, star, snow, pine, fallbackStar
     case sparkle, comet, mist, firstFlake
 }
@@ -25,7 +25,7 @@ private struct MetalAtlas {
     init?(device: MTLDevice, art: TreeArtRenderer) {
         let variants = [2.0, 3.0].map { density -> [Sprite?] in
             let source = art.atlas(scale: density)
-            return [source.day, source.night] + source.beams + [source.fallbackStar,
+            return [source.day, source.night, source.snowman] + source.beams + [source.fallbackStar,
                     source.sparkle, source.comet, source.mist] + source.flakes.map(Optional.some)
         }
         let size = 1024

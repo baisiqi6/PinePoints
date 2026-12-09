@@ -104,7 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         statusItem = status
         status.button?.image = icon
         status.button?.toolTip = "PinePoints"
-        status.button?.setAccessibilityLabel("PinePoints 圣诞树指针")
+        status.button?.setAccessibilityLabel("PinePoints 指针")
         status.button?.target = self
         status.button?.action = #selector(statusPressed(_:))
         status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
