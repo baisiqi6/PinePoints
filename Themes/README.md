@@ -36,7 +36,7 @@ Themes/
   "author": "@your-github-handle",
   "summary": "一句话介绍你的精灵",
   "version": "1.0.0",
-  "license": "MIT",
+  "license": "MITNC-1.0",
   "style": "glass",
   "pointer": {
     "day": "snowman_ink.png",

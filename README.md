@@ -1,5 +1,7 @@
 # PinePoints
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 PinePoints v0.5.0 是一个原生 Swift macOS 菜单栏应用。默认圣诞树悬挂在鼠标点击位置，树顶星尖就是点击热点。移动会带出雪花和星屑，急停会从枝头抖落雪花，点击会推开附近的粒子，向上滚动会暂时托起飘雪。
 
 ## 构建与启动
@@ -40,4 +42,4 @@ open dist/PinePoints.app
 
 ## License
 
-MIT License，详见 [LICENSE](LICENSE)。
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。
