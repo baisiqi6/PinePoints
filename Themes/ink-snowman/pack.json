@@ -4,7 +4,7 @@
   "author": "@lipingmiao028-lgtm",
   "summary": "手绘红围巾小雪人 · 帽顶绒球热点",
   "version": "1.0.0",
-  "license": "MIT",
+  "license": "MITNC-1.0",
   "style": "glass",
   "pointer": {
     "day": "snowman_ink.png",

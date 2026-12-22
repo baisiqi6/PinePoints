@@ -63,7 +63,7 @@ def make_catalog(out, packs):
         day, night = (sprites / f"{stem}_{mode}.png" for mode in ("day", "night"))
         catalog.append({
             "id": pack_id, "key": f"builtin/{pack_id}", "name": name, "author": "PinePoints 内置", "source": "builtin",
-            "style": style, "summary": summary, "version": "0.5.0", "license": "MIT",
+            "style": style, "summary": summary, "version": "0.5.0", "license": "MITNC-1.0",
             "day": copy_preview(out, pack_id, day.name, day, used),
             "night": copy_preview(out, pack_id, night.name, night, used),
             "dimensions": dimensions(png_dimensions(day)),
